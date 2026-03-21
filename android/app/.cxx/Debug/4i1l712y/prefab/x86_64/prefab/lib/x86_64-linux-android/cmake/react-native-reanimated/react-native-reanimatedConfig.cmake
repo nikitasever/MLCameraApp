@@ -1,9 +1,0 @@
-if(NOT TARGET react-native-reanimated::reanimated)
-add_library(react-native-reanimated::reanimated SHARED IMPORTED)
-set_target_properties(react-native-reanimated::reanimated PROPERTIES
-    IMPORTED_LOCATION "D:/Parsing/123/MLCameraApp/node_modules/react-native-reanimated/android/build/intermediates/cxx/Debug/e31w421i/obj/x86_64/libreanimated.so"
-    INTERFACE_INCLUDE_DIRECTORIES "D:/Parsing/123/MLCameraApp/node_modules/react-native-reanimated/android/build/prefab-headers/reanimated"
-    INTERFACE_LINK_LIBRARIES ""
-)
-endif()
-
