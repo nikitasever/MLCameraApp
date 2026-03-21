@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+
+# Android build
+android/app/build/
+android/build/
+android/.gradle/
+*.apk
+*.aab
+
+# iOS
+ios/Pods/
+ios/build/
+
+# Metro
+.metro-health-check*
+
+# Environment
+.env
+.env.*
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Debug
+*.log
+npm-debug.*
+
+# Temp
+*.tmp
+*.temp

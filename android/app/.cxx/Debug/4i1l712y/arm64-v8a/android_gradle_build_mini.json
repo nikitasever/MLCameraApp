@@ -1,0 +1,91 @@
+{
+  "buildFiles": [
+    "D:\\Parsing\\123\\MLCameraApp\\node_modules\\@react-native-community\\slider\\android\\src\\main\\jni\\CMakeLists.txt",
+    "D:\\Parsing\\123\\MLCameraApp\\node_modules\\react-native-fast-tflite\\android\\build\\generated\\source\\codegen\\jni\\CMakeLists.txt",
+    "D:\\Parsing\\123\\MLCameraApp\\node_modules\\react-native-reanimated\\android\\build\\generated\\source\\codegen\\jni\\CMakeLists.txt",
+    "D:\\Parsing\\123\\MLCameraApp\\node_modules\\react-native-safe-area-context\\android\\src\\main\\jni\\CMakeLists.txt",
+    "D:\\Parsing\\123\\MLCameraApp\\node_modules\\react-native-screens\\android\\src\\main\\jni\\CMakeLists.txt",
+    "D:\\Parsing\\123\\MLCameraApp\\node_modules\\react-native-worklets\\android\\build\\generated\\source\\codegen\\jni\\CMakeLists.txt",
+    "D:\\Parsing\\123\\MLCameraApp\\node_modules\\react-native\\ReactAndroid\\cmake-utils\\default-app-setup\\CMakeLists.txt",
+    "D:\\Parsing\\123\\MLCameraApp\\node_modules\\vision-camera-resize-plugin\\android\\build\\generated\\source\\codegen\\jni\\CMakeLists.txt"
+  ],
+  "cleanCommandsComponents": [
+    [
+      "D:\\AppDataLocal\\Android\\Sdk\\cmake\\3.22.1\\bin\\ninja.exe",
+      "-C",
+      "D:\\Parsing\\123\\MLCameraApp\\android\\app\\.cxx\\Debug\\4i1l712y\\arm64-v8a",
+      "clean"
+    ]
+  ],
+  "buildTargetsCommandComponents": [
+    "D:\\AppDataLocal\\Android\\Sdk\\cmake\\3.22.1\\bin\\ninja.exe",
+    "-C",
+    "D:\\Parsing\\123\\MLCameraApp\\android\\app\\.cxx\\Debug\\4i1l712y\\arm64-v8a",
+    "{LIST_OF_TARGETS_TO_BUILD}"
+  ],
+  "libraries": {
+    "react_codegen_RNCSlider::@4898bc4726ecf1751b6a": {
+      "artifactName": "react_codegen_RNCSlider",
+      "abi": "arm64-v8a",
+      "output": "D:\\Parsing\\123\\MLCameraApp\\android\\app\\build\\intermediates\\cxx\\Debug\\4i1l712y\\obj\\arm64-v8a\\libreact_codegen_RNCSlider.so",
+      "runtimeFiles": [
+        "C:\\Users\\lakti\\.gradle\\caches\\8.13\\transforms\\d28216b1f299bedd089711cdfcc51ecb\\transformed\\fbjni-0.7.0\\prefab\\modules\\fbjni\\libs\\android.arm64-v8a\\libfbjni.so",
+        "C:\\Users\\lakti\\.gradle\\caches\\8.13\\transforms\\f008af38d590a55758788c8dbeac9a53\\transformed\\react-android-0.84.1-debug\\prefab\\modules\\jsi\\libs\\android.arm64-v8a\\libjsi.so",
+        "C:\\Users\\lakti\\.gradle\\caches\\8.13\\transforms\\f008af38d590a55758788c8dbeac9a53\\transformed\\react-android-0.84.1-debug\\prefab\\modules\\reactnative\\libs\\android.arm64-v8a\\libreactnative.so"
+      ]
+    },
+    "react_codegen_rnreanimated::@8afabad14bfffa3f8b9a": {
+      "artifactName": "react_codegen_rnreanimated",
+      "abi": "arm64-v8a",
+      "runtimeFiles": []
+    },
+    "react_codegen_safeareacontext::@7984cd80db47aa7b952a": {
+      "artifactName": "react_codegen_safeareacontext",
+      "abi": "arm64-v8a",
+      "output": "D:\\Parsing\\123\\MLCameraApp\\android\\app\\build\\intermediates\\cxx\\Debug\\4i1l712y\\obj\\arm64-v8a\\libreact_codegen_safeareacontext.so",
+      "runtimeFiles": [
+        "C:\\Users\\lakti\\.gradle\\caches\\8.13\\transforms\\d28216b1f299bedd089711cdfcc51ecb\\transformed\\fbjni-0.7.0\\prefab\\modules\\fbjni\\libs\\android.arm64-v8a\\libfbjni.so",
+        "C:\\Users\\lakti\\.gradle\\caches\\8.13\\transforms\\f008af38d590a55758788c8dbeac9a53\\transformed\\react-android-0.84.1-debug\\prefab\\modules\\jsi\\libs\\android.arm64-v8a\\libjsi.so",
+        "C:\\Users\\lakti\\.gradle\\caches\\8.13\\transforms\\f008af38d590a55758788c8dbeac9a53\\transformed\\react-android-0.84.1-debug\\prefab\\modules\\reactnative\\libs\\android.arm64-v8a\\libreactnative.so"
+      ]
+    },
+    "react_codegen_rnscreens::@25bcbd507e98d3a854ad": {
+      "artifactName": "react_codegen_rnscreens",
+      "abi": "arm64-v8a",
+      "output": "D:\\Parsing\\123\\MLCameraApp\\android\\app\\build\\intermediates\\cxx\\Debug\\4i1l712y\\obj\\arm64-v8a\\libreact_codegen_rnscreens.so",
+      "runtimeFiles": [
+        "C:\\Users\\lakti\\.gradle\\caches\\8.13\\transforms\\f008af38d590a55758788c8dbeac9a53\\transformed\\react-android-0.84.1-debug\\prefab\\modules\\reactnative\\libs\\android.arm64-v8a\\libreactnative.so",
+        "C:\\Users\\lakti\\.gradle\\caches\\8.13\\transforms\\f008af38d590a55758788c8dbeac9a53\\transformed\\react-android-0.84.1-debug\\prefab\\modules\\jsi\\libs\\android.arm64-v8a\\libjsi.so",
+        "C:\\Users\\lakti\\.gradle\\caches\\8.13\\transforms\\d28216b1f299bedd089711cdfcc51ecb\\transformed\\fbjni-0.7.0\\prefab\\modules\\fbjni\\libs\\android.arm64-v8a\\libfbjni.so"
+      ]
+    },
+    "appmodules::@6890427a1f51a3e7e1df": {
+      "artifactName": "appmodules",
+      "abi": "arm64-v8a",
+      "output": "D:\\Parsing\\123\\MLCameraApp\\android\\app\\build\\intermediates\\cxx\\Debug\\4i1l712y\\obj\\arm64-v8a\\libappmodules.so",
+      "runtimeFiles": [
+        "D:\\Parsing\\123\\MLCameraApp\\android\\app\\build\\intermediates\\cxx\\Debug\\4i1l712y\\obj\\arm64-v8a\\libreact_codegen_RNCSlider.so",
+        "D:\\Parsing\\123\\MLCameraApp\\android\\app\\build\\intermediates\\cxx\\Debug\\4i1l712y\\obj\\arm64-v8a\\libreact_codegen_safeareacontext.so",
+        "D:\\Parsing\\123\\MLCameraApp\\android\\app\\build\\intermediates\\cxx\\Debug\\4i1l712y\\obj\\arm64-v8a\\libreact_codegen_rnscreens.so",
+        "C:\\Users\\lakti\\.gradle\\caches\\8.13\\transforms\\d28216b1f299bedd089711cdfcc51ecb\\transformed\\fbjni-0.7.0\\prefab\\modules\\fbjni\\libs\\android.arm64-v8a\\libfbjni.so",
+        "C:\\Users\\lakti\\.gradle\\caches\\8.13\\transforms\\f008af38d590a55758788c8dbeac9a53\\transformed\\react-android-0.84.1-debug\\prefab\\modules\\jsi\\libs\\android.arm64-v8a\\libjsi.so",
+        "C:\\Users\\lakti\\.gradle\\caches\\8.13\\transforms\\f008af38d590a55758788c8dbeac9a53\\transformed\\react-android-0.84.1-debug\\prefab\\modules\\reactnative\\libs\\android.arm64-v8a\\libreactnative.so"
+      ]
+    },
+    "react_codegen_RNVisionCameraResizePluginSpec::@b854915dd612a363dc6f": {
+      "artifactName": "react_codegen_RNVisionCameraResizePluginSpec",
+      "abi": "arm64-v8a",
+      "runtimeFiles": []
+    },
+    "react_codegen_RNTfliteSpec::@296f182f36326455dd18": {
+      "artifactName": "react_codegen_RNTfliteSpec",
+      "abi": "arm64-v8a",
+      "runtimeFiles": []
+    },
+    "react_codegen_rnworklets::@68f58d84d4754f193387": {
+      "artifactName": "react_codegen_rnworklets",
+      "abi": "arm64-v8a",
+      "runtimeFiles": []
+    }
+  }
+}

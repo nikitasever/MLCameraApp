@@ -1,0 +1,8 @@
+D:\Parsing\123\MLCameraApp\node_modules\@react-native-community\slider\android\src\main\jni\CMakeLists.txt
+D:\Parsing\123\MLCameraApp\node_modules\react-native-fast-tflite\android\build\generated\source\codegen\jni\CMakeLists.txt
+D:\Parsing\123\MLCameraApp\node_modules\react-native-reanimated\android\build\generated\source\codegen\jni\CMakeLists.txt
+D:\Parsing\123\MLCameraApp\node_modules\react-native-safe-area-context\android\src\main\jni\CMakeLists.txt
+D:\Parsing\123\MLCameraApp\node_modules\react-native-screens\android\src\main\jni\CMakeLists.txt
+D:\Parsing\123\MLCameraApp\node_modules\react-native-worklets\android\build\generated\source\codegen\jni\CMakeLists.txt
+D:\Parsing\123\MLCameraApp\node_modules\react-native\ReactAndroid\cmake-utils\default-app-setup\CMakeLists.txt
+D:\Parsing\123\MLCameraApp\node_modules\vision-camera-resize-plugin\android\build\generated\source\codegen\jni\CMakeLists.txt

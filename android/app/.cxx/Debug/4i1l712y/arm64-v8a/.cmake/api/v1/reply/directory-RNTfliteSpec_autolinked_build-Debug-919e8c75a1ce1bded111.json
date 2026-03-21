@@ -1,0 +1,14 @@
+{
+	"backtraceGraph" : 
+	{
+		"commands" : [],
+		"files" : [],
+		"nodes" : []
+	},
+	"installers" : [],
+	"paths" : 
+	{
+		"build" : "RNTfliteSpec_autolinked_build",
+		"source" : "D:/Parsing/123/MLCameraApp/node_modules/react-native-fast-tflite/android/build/generated/source/codegen/jni"
+	}
+}
