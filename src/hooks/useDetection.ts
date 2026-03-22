@@ -55,6 +55,7 @@ export function useDetection(): UseDetectionReturn {
       if (isProcessingRef.current) return;
       isProcessingRef.current = true;
 
+      console.log('processImage called, mode:', settings.mode, 'uri:', imageUri.substring(0, 50));
       const start = performance.now();
 
       try {
@@ -75,9 +76,9 @@ export function useDetection(): UseDetectionReturn {
           // Run all detectors in parallel
           const [objects, texts, faces] = await Promise.all([
             detectObjects(imageUri, settings.confidenceThreshold, 3)
-              .catch(() => []),
-            recognizeText(imageUri).catch(() => []),
-            detectFaces(imageUri, imageHeight).catch(() => []),
+              .catch((e) => { console.warn('Objects error:', e); return []; }),
+            recognizeText(imageUri).catch((e) => { console.warn('Text error:', e); return []; }),
+            detectFaces(imageUri, imageHeight).catch((e) => { console.warn('Faces error:', e); return []; }),
           ]);
           // In smart mode, limit results to avoid clutter
           // Prioritize license plates in text results
