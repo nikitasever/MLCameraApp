@@ -8,7 +8,8 @@
     "start": "react-native start",
     "clean": "cd android && ./gradlew clean && cd ..",
     "typecheck": "tsc --noEmit",
-    "bundle:android": "react-native bundle --platform android --dev false --entry-file index.js --bundle-output /tmp/index.android.bundle --assets-dest /tmp/res"
+    "bundle:android": "react-native bundle --platform android --dev false --entry-file index.js --bundle-output /tmp/index.android.bundle --assets-dest /tmp/res",
+    "postinstall": "node scripts/patch-vision-camera.js"
   },
   "dependencies": {
     "@react-native-community/slider": "^5.1.2",

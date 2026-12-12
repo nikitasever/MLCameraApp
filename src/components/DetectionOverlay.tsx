@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, LayoutChangeEvent } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   DetectionResult,
   DETECTION_COLORS,
@@ -28,6 +29,7 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
   mirror = false,
   showStats = true,
 }) => {
+  const insets = useSafeAreaInsets();
   const [size, setSize] = useState({ width: 0, height: 0 });
   const onLayout = (e: LayoutChangeEvent) => {
     const { width, height } = e.nativeEvent.layout;
@@ -175,7 +177,7 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
       {size.width > 0 && renderContent()}
 
       {showStats && (
-        <View style={styles.statsContainer}>
+        <View style={[styles.statsContainer, { top: insets.top + 12 }]}>
           <Text style={styles.statsText}>
             {fps} FPS | {inferenceTime}ms | {totalCount} found
           </Text>

@@ -1,16 +1,12 @@
 import React from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  Switch,
-  ScrollView,
-} from 'react-native';
+import { Switch, ScrollView, Text, View, StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Slider from '@react-native-community/slider';
 import { DETECTION_COLORS } from '../types/detection';
 import { useAppSettings } from '../context/SettingsContext';
 
 const SettingsScreen: React.FC = () => {
+  const insets = useSafeAreaInsets();
   const {
     confidenceThreshold: confidence,
     maxResults,
@@ -21,7 +17,10 @@ const SettingsScreen: React.FC = () => {
   } = useAppSettings();
 
   return (
-    <ScrollView style={styles.container}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={{ paddingTop: insets.top + 16, paddingBottom: 32 }}
+    >
       <Text style={styles.title}>Settings</Text>
 
       <View style={styles.section}>
@@ -119,7 +118,6 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#1A1A2E',
-    paddingTop: 60,
     paddingHorizontal: 20,
   },
   title: {

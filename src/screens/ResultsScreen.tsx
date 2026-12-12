@@ -8,71 +8,127 @@ import {
   Image,
   Alert,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { launchImageLibrary } from 'react-native-image-picker';
+import { detectObjects } from '../ml/ObjectDetector';
 import { recognizeText } from '../ml/TextRecognizer';
 import { detectFaces } from '../ml/FaceDetector';
-import { DetectedText, DetectedFace, DetectionMode } from '../types/detection';
+import { useAppSettings } from '../context/SettingsContext';
+import {
+  DetectedObject,
+  DetectedText,
+  DetectedFace,
+  DetectionMode,
+  DETECTION_COLORS,
+} from '../types/detection';
+
+type AnalysisItem = DetectedObject | DetectedText | DetectedFace;
 
 type AnalysisResult = {
   mode: DetectionMode;
-  items: (DetectedText | DetectedFace)[];
+  items: AnalysisItem[];
   imageUri: string;
 };
 
 const ResultsScreen: React.FC = () => {
+  const insets = useSafeAreaInsets();
+  const { confidenceThreshold, maxResults } = useAppSettings();
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const pickAndAnalyze = useCallback(async (mode: DetectionMode) => {
-    try {
-      const response = await launchImageLibrary({
-        mediaType: 'photo',
-        quality: 1,
-      });
+  const pickAndAnalyze = useCallback(
+    async (mode: DetectionMode) => {
+      try {
+        const response = await launchImageLibrary({
+          mediaType: 'photo',
+          quality: 1,
+        });
 
-      if (response.didCancel || !response.assets?.[0]?.uri) return;
+        if (response.didCancel || !response.assets?.[0]?.uri) return;
 
-      const uri = response.assets[0].uri;
-      setLoading(true);
+        const uri = response.assets[0].uri;
+        setLoading(true);
 
-      let items: (DetectedText | DetectedFace)[];
-      if (mode === 'text') {
-        items = await recognizeText(uri);
-      } else {
-        items = await detectFaces(uri);
+        let items: AnalysisItem[];
+        if (mode === 'objects') {
+          items = await detectObjects(uri, confidenceThreshold, maxResults);
+        } else if (mode === 'text') {
+          items = await recognizeText(uri);
+        } else {
+          items = await detectFaces(uri);
+        }
+
+        setResult({ mode, items, imageUri: uri });
+      } catch (err) {
+        Alert.alert('Error', `Analysis failed: ${err}`);
+      } finally {
+        setLoading(false);
       }
+    },
+    [confidenceThreshold, maxResults],
+  );
 
-      setResult({ mode, items, imageUri: uri });
-    } catch (err) {
-      Alert.alert('Error', `Analysis failed: ${err}`);
-    } finally {
-      setLoading(false);
+  const renderItem = ({ item }: { item: AnalysisItem }) => {
+    if ('label' in item) {
+      return (
+        <View style={styles.resultItem}>
+          <Text style={[styles.resultLabel, { color: DETECTION_COLORS.objects }]}>
+            Object
+          </Text>
+          <Text style={styles.resultValue}>
+            {item.label} ({Math.round(item.confidence * 100)}%)
+          </Text>
+        </View>
+      );
     }
-  }, []);
-
-  const renderItem = ({ item }: { item: DetectedText | DetectedFace }) => {
     if ('text' in item) {
       return (
         <View style={styles.resultItem}>
-          <Text style={styles.resultLabel}>Text</Text>
+          <Text
+            style={[
+              styles.resultLabel,
+              {
+                color: item.isLicensePlate
+                  ? DETECTION_COLORS.licensePlate
+                  : DETECTION_COLORS.text,
+              },
+            ]}
+          >
+            {item.isLicensePlate ? 'Plate' : 'Text'}
+          </Text>
           <Text style={styles.resultValue}>{item.text}</Text>
         </View>
       );
     }
+    const parts: string[] = [];
+    if (item.smilingProbability != null) {
+      parts.push(`Smile: ${Math.round(item.smilingProbability * 100)}%`);
+    }
+    if (item.leftEyeOpenProbability != null && item.rightEyeOpenProbability != null) {
+      const avg = (item.leftEyeOpenProbability + item.rightEyeOpenProbability) / 2;
+      parts.push(`Eyes open: ${Math.round(avg * 100)}%`);
+    }
     return (
       <View style={styles.resultItem}>
-        <Text style={styles.resultLabel}>Face</Text>
+        <Text style={[styles.resultLabel, { color: DETECTION_COLORS.faces }]}>
+          Face
+        </Text>
         <Text style={styles.resultValue}>
-          {item.smilingProbability != null
-            ? `Smile: ${Math.round(item.smilingProbability * 100)}%`
-            : 'Detected'}
+          {parts.length > 0 ? parts.join(' \u00B7 ') : 'Detected'}
         </Text>
       </View>
     );
   };
 
+  const countLabel =
+    result?.mode === 'objects'
+      ? 'objects'
+      : result?.mode === 'text'
+        ? 'lines'
+        : 'faces';
+
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { paddingTop: insets.top + 16 }]}>
       <Text style={styles.title}>Analyze Image</Text>
       <Text style={styles.subtitle}>
         Pick a photo from gallery for detailed analysis
@@ -80,7 +136,15 @@ const ResultsScreen: React.FC = () => {
 
       <View style={styles.buttonRow}>
         <TouchableOpacity
-          style={[styles.analyzeButton, { backgroundColor: '#FFD700' }]}
+          style={[styles.analyzeButton, { backgroundColor: DETECTION_COLORS.objects }]}
+          onPress={() => pickAndAnalyze('objects')}
+          disabled={loading}
+        >
+          <Text style={styles.buttonText}>Objects</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.analyzeButton, { backgroundColor: DETECTION_COLORS.text }]}
           onPress={() => pickAndAnalyze('text')}
           disabled={loading}
         >
@@ -88,11 +152,11 @@ const ResultsScreen: React.FC = () => {
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={[styles.analyzeButton, { backgroundColor: '#FF6B9D' }]}
+          style={[styles.analyzeButton, { backgroundColor: DETECTION_COLORS.faces }]}
           onPress={() => pickAndAnalyze('faces')}
           disabled={loading}
         >
-          <Text style={styles.buttonText}>Detect Faces</Text>
+          <Text style={styles.buttonText}>Faces</Text>
         </TouchableOpacity>
       </View>
 
@@ -100,9 +164,13 @@ const ResultsScreen: React.FC = () => {
 
       {result && (
         <>
-          <Image source={{ uri: result.imageUri }} style={styles.preview} />
+          <Image
+            source={{ uri: result.imageUri }}
+            style={styles.preview}
+            resizeMode="contain"
+          />
           <Text style={styles.resultCount}>
-            Found {result.items.length} {result.mode === 'text' ? 'lines' : 'faces'}
+            Found {result.items.length} {countLabel}
           </Text>
           <FlatList
             data={result.items}
@@ -120,7 +188,6 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#1A1A2E',
-    paddingTop: 60,
     paddingHorizontal: 20,
   },
   title: {
@@ -136,7 +203,7 @@ const styles = StyleSheet.create({
   },
   buttonRow: {
     flexDirection: 'row',
-    gap: 12,
+    gap: 10,
     marginBottom: 20,
   },
   analyzeButton: {
@@ -147,7 +214,7 @@ const styles = StyleSheet.create({
   },
   buttonText: {
     color: '#000',
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '700',
   },
   loading: {
@@ -158,9 +225,10 @@ const styles = StyleSheet.create({
   },
   preview: {
     width: '100%',
-    height: 200,
+    height: 220,
     borderRadius: 12,
     marginBottom: 12,
+    backgroundColor: 'rgba(0,0,0,0.3)',
   },
   resultCount: {
     color: 'rgba(255,255,255,0.7)',
@@ -183,7 +251,7 @@ const styles = StyleSheet.create({
     color: '#FFD700',
     fontSize: 12,
     fontWeight: '700',
-    minWidth: 40,
+    minWidth: 48,
   },
   resultValue: {
     color: '#FFF',

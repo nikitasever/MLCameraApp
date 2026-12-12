@@ -11,6 +11,7 @@ import { useIsFocused } from '@react-navigation/native';
 import {
   Camera,
   useCameraDevice,
+  useCameraDevices,
   useCameraPermission,
 } from 'react-native-vision-camera';
 import DetectionOverlay from '../components/DetectionOverlay';
@@ -42,7 +43,9 @@ const CameraScreen: React.FC = () => {
 
   const { hasPermission, requestPermission } = useCameraPermission();
   const [permissionDenied, setPermissionDenied] = useState(false);
-  const device = useCameraDevice(useBackCamera ? 'back' : 'front');
+  const allDevices = useCameraDevices();
+  const preferredDevice = useCameraDevice(useBackCamera ? 'back' : 'front');
+  const device = preferredDevice ?? allDevices[0];
   const isActive = isFocused && appActive;
 
   useEffect(() => {
@@ -121,7 +124,9 @@ const CameraScreen: React.FC = () => {
   if (!device) {
     return (
       <View style={styles.centered}>
-        <Text style={styles.permissionText}>No camera device found</Text>
+        <Text style={styles.permissionText}>
+          {allDevices.length === 0 ? 'Initializing camera...' : 'No camera device found'}
+        </Text>
       </View>
     );
   }
