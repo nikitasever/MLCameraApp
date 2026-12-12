@@ -52,6 +52,11 @@ jobs:
         run: |
           import os
           from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for report in Path('android/app/build/test-results/testDebugUnitTest').glob('TEST-*.xml'):
+              for failure in ET.parse(report).findall('.//failure'):
+                  message = (failure.text or '')[:3500].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+                  print(f'::error title=Android test exception::{message}')
           log = Path(os.environ['RUNNER_TEMP']) / 'android-exif.log'
           if log.exists():
               text = log.read_text(errors='replace')

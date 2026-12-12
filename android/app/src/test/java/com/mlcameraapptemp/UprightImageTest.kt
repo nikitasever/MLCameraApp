@@ -1,5 +1,6 @@
 package com.mlcameraapptemp
 
+import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.exifinterface.media.ExifInterface
@@ -15,7 +16,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], manifest = Config.NONE)
+@Config(sdk = [28], manifest = Config.NONE, application = Application::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class UprightImageTest {
     @get:Rule val temporaryFolder = TemporaryFolder()
