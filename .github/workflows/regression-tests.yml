@@ -43,7 +43,20 @@ jobs:
       # These tests generate their own JPEGs and do not load ML model assets.
       - name: Verify all EXIF orientations and detection-to-censor coordinates
         working-directory: android
-        run: ./gradlew :app:testDebugUnitTest --tests com.mlcameraapptemp.UprightImageTest --no-daemon -PreactNativeArchitectures=x86_64
+        run: |
+          set -o pipefail
+          ./gradlew :app:testDebugUnitTest --tests com.mlcameraapptemp.UprightImageTest --no-daemon -PreactNativeArchitectures=x86_64 2>&1 | tee "$RUNNER_TEMP/android-exif.log"
+      - name: Annotate native test failures
+        if: failure()
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          log = Path(os.environ['RUNNER_TEMP']) / 'android-exif.log'
+          if log.exists():
+              tail = log.read_text(errors='replace')[-12000:]
+              message = tail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print(f'::error title=Android EXIF regression failure::{message}')
       - name: Upload native test reports
         if: always()
         uses: actions/upload-artifact@v4
