@@ -286,6 +286,15 @@ class Tddfa3DMMEngine(private val context: Context) {
         val skinG = (faceVg[topIdx] + faceVg[leftCheekIdx] + faceVg[rightCheekIdx] + faceVg[noseBridgeIdx]) * 0.25f
         val skinB = (faceVb[topIdx] + faceVb[leftCheekIdx] + faceVb[rightCheekIdx] + faceVb[noseBridgeIdx]) * 0.25f
 
+        // Sample eyebrow reference tone (always on-face, never background wall)
+        val browIndices = intArrayOf(18, 19, 20, 23, 24, 25)
+        var browR = 0f; var browG = 0f; var browB = 0f
+        for (bi in browIndices) {
+            val vi = data.keypoints[bi]
+            browR += faceVr[vi]; browG += faceVg[vi]; browB += faceVb[vi]
+        }
+        browR /= browIndices.size; browG /= browIndices.size; browB /= browIndices.size
+
         val hairRgb = estimateHairRgb(
             pixBuf = pixBuf,
             w = imgW,
@@ -298,6 +307,9 @@ class Tddfa3DMMEngine(private val context: Context) {
             skinR = skinR,
             skinG = skinG,
             skinB = skinB,
+            browR = browR,
+            browG = browG,
+            browB = browB,
         )
 
         val neckSampleX = (imgX[chinIdx] + (imgX[chinIdx] - imgX[topIdx]) * 0.14f).coerceIn(2f, imgW - 3f)
@@ -347,6 +359,8 @@ class Tddfa3DMMEngine(private val context: Context) {
             )
         } else {
             val isFace = BooleanArray(nv) { true }
+            val faceTris = data.tris.copyOf()
+            val (vnx, vny, vnz) = GlbObjExporter.computeSmoothNormals(faceVx, faceVy, faceVz, faceTris)
             DenseHead3DStore.DenseMesh(
                 id = DenseHead3DStore.nextId(),
                 vx = faceVx,
@@ -357,12 +371,15 @@ class Tddfa3DMMEngine(private val context: Context) {
                 vr = faceVr,
                 vg = faceVg,
                 vb = faceVb,
+                vnx = vnx,
+                vny = vny,
+                vnz = vnz,
                 isFaceVertex = isFace,
-                triangles = data.tris.copyOf(),
+                triangles = faceTris,
                 faceVertexCount = nv,
                 fullHead = false,
                 texture = texBitmap,
-                previewTriangles = data.tris,
+                previewTriangles = faceTris,
                 engineName = "3DDFA-V2 BFM",
                 inferenceMs = ((System.nanoTime() - t0) / 1_000_000L).toInt(),
             )
@@ -517,8 +534,9 @@ class Tddfa3DMMEngine(private val context: Context) {
     }
 
     /**
-     * Multi-point hair probe above the forehead hairline that filters out bare forehead skin
-     * and bright neutral walls/ceilings so the cranium gets authentic hair tone.
+     * Close-hairline + eyebrow-anchored hair tone detector:
+     * Probes right above the forehead hairline (0.08..0.22 faceH) where real hair sits,
+     * rejects bare forehead skin and neutral beige/grey room walls, and anchors against eyebrow tone.
      */
     private fun estimateHairRgb(
         pixBuf: IntArray,
@@ -532,50 +550,63 @@ class Tddfa3DMMEngine(private val context: Context) {
         skinR: Float,
         skinG: Float,
         skinB: Float,
+        browR: Float,
+        browG: Float,
+        browB: Float,
     ): FloatArray {
         val upX = topX - chinX
         val upY = topY - chinY
-        val candidates = ArrayList<FloatArray>(8)
-        val fracUp = floatArrayOf(0.28f, 0.36f, 0.46f)
-        val offsetLat = floatArrayOf(-0.22f, 0f, 0.22f)
+        val candidates = ArrayList<FloatArray>(12)
+        val fracUp = floatArrayOf(0.08f, 0.14f, 0.22f)
+        val offsetLat = floatArrayOf(-0.28f, -0.14f, 0f, 0.14f, 0.28f)
+        val skinLum = 0.299f * skinR + 0.587f * skinG + 0.114f * skinB
 
         for (fu in fracUp) {
             for (lat in offsetLat) {
                 val sx = topX + upX * fu + lat * faceWidthPx
                 val sy = topY + upY * fu
                 if (sx < 4f || sx > w - 5f || sy < 4f || sy > h - 5f) continue
-                val rgb = samplePatchRgb(pixBuf, w, h, sx, sy, radius = 5)
+                val rgb = samplePatchRgb(pixBuf, w, h, sx, sy, radius = 4)
                 val r = rgb[0]; val g = rgb[1]; val b = rgb[2]
                 val lum = 0.299f * r + 0.587f * g + 0.114f * b
                 val maxC = max(r, max(g, b))
                 val minC = min(r, min(g, b))
                 val sat = maxC - minC
                 val skinDist = sqrt((r - skinR) * (r - skinR) + (g - skinG) * (g - skinG) + (b - skinB) * (b - skinB))
-                // Reject bright walls/ceilings and bare forehead skin
-                if (lum > 0.78f && sat < 0.14f) continue
-                if (skinDist < 0.12f && lum > 0.35f) continue
+                // Reject bright/beige/grey background walls and bare forehead skin
+                if (lum > 0.52f && sat < 0.15f) continue
+                if (lum > skinLum * 0.96f) continue
+                if (skinDist < 0.11f && lum > 0.30f) continue
                 candidates.add(rgb)
             }
         }
 
+        // Eyebrow fallback is guaranteed on-face and never hits room walls
+        val browFallback = floatArrayOf(
+            (browR * 0.68f).coerceIn(0.07f, 0.36f),
+            (browG * 0.65f).coerceIn(0.05f, 0.30f),
+            (browB * 0.62f).coerceIn(0.04f, 0.26f),
+        )
+
         if (candidates.isEmpty()) {
-            // Natural dark brown fallback matched gently to skin warmth (never peach)
-            return floatArrayOf(
-                (skinR * 0.28f).coerceIn(0.08f, 0.22f),
-                (skinG * 0.24f).coerceIn(0.06f, 0.17f),
-                (skinB * 0.20f).coerceIn(0.05f, 0.14f),
-            )
+            return browFallback
         }
 
         candidates.sortBy { 0.299f * it[0] + 0.587f * it[1] + 0.114f * it[2] }
-        val take = max(1, (candidates.size + 1) / 2)
+        val take = max(1, (candidates.size + 2) / 3)
         var sr = 0f; var sg = 0f; var sb = 0f
         for (i in 0 until take) {
             sr += candidates[i][0]
             sg += candidates[i][1]
             sb += candidates[i][2]
         }
-        return floatArrayOf(sr / take, sg / take, sb / take)
+        val hr = sr / take; val hg = sg / take; val hb = sb / take
+        // Blend 75% sampled hairline + 25% eyebrow anchor for natural tone stability
+        return floatArrayOf(
+            lerp(hr, browFallback[0], 0.25f),
+            lerp(hg, browFallback[1], 0.25f),
+            lerp(hb, browFallback[2], 0.25f),
+        )
     }
 
     /**
@@ -921,10 +952,13 @@ class Tddfa3DMMEngine(private val context: Context) {
             anchorTheta[j] = atan2(anchorX[j] / headW, (anchorY[j] - (topY + botY) * 0.5f) / faceHalfH)
         }
 
-        // True human cranial & cervical landmarks
-        val crownY = topY + faceHalfH * 0.36f         // rounded skull top above BFM forehead
-        val occiputZ = -headW * 1.60f                 // rounded posterior cranium
-        val neckCenterZ = -headW * 0.46f              // cervical spine center Z
+        // True spherical/ellipsoidal human cranium & cervical landmarks (zero flat top or boxy corners)
+        val skullCenterY = (topY + botY) * 0.5f + faceHalfH * 0.22f
+        val skullCenterZ = -headW * 0.44f
+        val eRx = headW * 1.00f
+        val eRy = faceHalfH * 1.15f    // rounded crown apex above forehead
+        val eRz = headW * 1.18f        // rounded posterior occipital sphere
+        val neckCenterZ = -headW * 0.46f
         val neckRx = headW * 0.54f
         val neckRz = headW * 0.50f
         val napeY = botY + faceHalfH * 0.02f
@@ -935,13 +969,17 @@ class Tddfa3DMMEngine(private val context: Context) {
         val ky = FloatArray(7)
         val kz = FloatArray(7)
 
+        val phiCrown = (PI * 0.52).toFloat()
+        val sinCrown = sin(phiCrown); val cosCrown = cos(phiCrown)
+        val phiOcc = (PI * 0.80).toFloat()
+        val sinOcc = sin(phiOcc); val cosOcc = cos(phiOcc)
+
         for (j in 0 until ringM) {
             val th = anchorTheta[j]
             val ax = anchorX[j]; val ay = anchorY[j]; val az = anchorZ[j]
             val sinTh = sin(th)
             val cosTh = cos(th)
-            val upperW = smoothstep(-0.72f, 0.08f, cosTh)
-            val posCos = max(0f, cosTh)
+            val upperW = smoothstep(-0.68f, 0.12f, cosTh)
             val uvAng = anchorUvAng[j]
             val uvDist0 = anchorUvDist[j]
             val uvCos = cos(uvAng)
@@ -951,10 +989,10 @@ class Tddfa3DMMEngine(private val context: Context) {
             kx[0] = ax; ky[0] = ay; kz[0] = az
             kx[1] = ax; ky[1] = ay; kz[1] = az
 
-            // K1: Crown dome (upper) / mastoid (ears) / tucked under-chin (jaw & chin)
-            val k1UpX = lerp(ax, sinTh * headW * 1.06f, 0.65f)
-            val k1UpY = lerp(ay + 0.08f, crownY, posCos.pow(0.68f))
-            val k1UpZ = lerp(az - 0.30f, -0.26f, 0.55f + 0.25f * posCos)
+            // K1: True anatomical ellipsoid crown/parietal meridian (phi = 0.52*PI) vs tucked submental hollow
+            val k1UpX = eRx * sinCrown * sinTh
+            val k1UpY = skullCenterY + eRy * sinCrown * cosTh
+            val k1UpZ = skullCenterZ + eRz * cosCrown
             val k1LoX = ax * 0.78f
             val k1LoY = ay - 0.03f
             val k1LoZ = lerp(az, neckCenterZ + neckRz * 0.90f, 0.58f)
@@ -962,10 +1000,10 @@ class Tddfa3DMMEngine(private val context: Context) {
             ky[2] = lerp(k1LoY, k1UpY, upperW)
             kz[2] = lerp(k1LoZ, k1UpZ, upperW)
 
-            // K2: Rounded Occiput / Mastoid / Hyoid Throat
-            val k2UpX = sinTh * headW * 0.84f
-            val k2UpY = lerp(ay - 0.14f, 0.22f, posCos.pow(0.55f))
-            val k2UpZ = lerp(-0.78f, occiputZ, posCos.pow(0.55f))
+            // K2: True spherical posterior occiput meridian (phi = 0.80*PI) vs hyoid throat
+            val k2UpX = eRx * 0.94f * sinOcc * sinTh
+            val k2UpY = skullCenterY + eRy * 0.82f * sinOcc * cosTh - faceHalfH * 0.12f
+            val k2UpZ = skullCenterZ + eRz * cosOcc
             val k2LoX = sinTh * neckRx * 1.04f
             val k2LoY = napeY + 0.02f
             val k2LoZ = neckCenterZ - cosTh * neckRz * 1.02f
@@ -1119,6 +1157,7 @@ class Tddfa3DMMEngine(private val context: Context) {
         }
 
         val finalTris = if (outPos == tris.size) tris else tris.copyOf(outPos)
+        val (vnx, vny, vnz) = GlbObjExporter.computeSmoothNormals(vx, vy, vz, finalTris)
 
         return DenseHead3DStore.DenseMesh(
             id = DenseHead3DStore.nextId(),
@@ -1130,6 +1169,9 @@ class Tddfa3DMMEngine(private val context: Context) {
             vr = vr,
             vg = vg,
             vb = vb,
+            vnx = vnx,
+            vny = vny,
+            vnz = vnz,
             isFaceVertex = isFace,
             triangles = finalTris,
             faceVertexCount = nv,

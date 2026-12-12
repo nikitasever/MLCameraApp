@@ -26,6 +26,9 @@ object DenseHead3DStore {
         val vr: FloatArray,
         val vg: FloatArray,
         val vb: FloatArray,
+        val vnx: FloatArray, // precomputed smooth per-vertex normals for silky Gouraud preview
+        val vny: FloatArray,
+        val vnz: FloatArray,
         val isFaceVertex: BooleanArray,
         val triangles: IntArray, // flat [a0, b0, c0, a1, b1, c1, ...]
         val faceVertexCount: Int,

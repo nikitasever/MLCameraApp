@@ -709,36 +709,65 @@ class FaceMesh3DView(context: Context) : View(context) {
             return
         }
 
+        // Inverse-rotate studio key light into mesh-local space for ultra-fast smooth Gouraud per-vertex lighting
+        val lx = 0.28f; val ly = 0.36f; val lz = 0.89f
+        val ly1 = ly * cosP + lz * sinP
+        val lz1 = -ly * sinP + lz * cosP
+        val llx = lx * cosY - lz1 * sinY
+        val lly = ly1
+        val llz = lx * sinY + lz1 * cosY
+
+        val vColor = IntArray(count)
+        val usePhotoTex = renderStyle == "photo" && mesh.texture != null
+        val isWire = renderStyle == "wireframe"
+        val isFace = mesh.isFaceVertex
+        val mvnx = mesh.vnx; val mvny = mesh.vny; val mvnz = mesh.vnz
+        val cullBack = mesh.fullHead
+
+        for (i in 0 until count) {
+            val rawDot = mvnx[i] * llx + mvny[i] * lly + mvnz[i] * llz
+            val ndotl = if (cullBack) rawDot.coerceIn(0.18f, 1.0f) else abs(rawDot).coerceIn(0.18f, 1.0f)
+            vColor[i] = when {
+                usePhotoTex -> {
+                    val shade = (255f * (0.54f + 0.50f * ndotl)).toInt().coerceIn(0, 255)
+                    Color.rgb(shade, shade, shade)
+                }
+                isWire -> {
+                    val v = (14 + 26 * ndotl).toInt().coerceIn(0, 255)
+                    Color.rgb(v / 2, v, (v * 1.4f).toInt().coerceAtMost(255))
+                }
+                else -> {
+                    val depthT = ((rz[i] - minZ) / zRange).coerceIn(0f, 1f)
+                    val spec = ndotl.pow(10f) * 52f
+                    if (isFace[i]) {
+                        val r = ((28f + depthT * 38f) * ndotl + spec).toInt().coerceIn(0, 255)
+                        val g = ((128f + depthT * 118f) * ndotl + spec).toInt().coerceIn(0, 255)
+                        val bl = ((188f + depthT * 65f) * ndotl + spec).toInt().coerceIn(0, 255)
+                        Color.rgb(r, g, bl)
+                    } else {
+                        val r = ((32f + depthT * 32f) * ndotl + spec * 0.45f).toInt().coerceIn(0, 255)
+                        val g = ((56f + depthT * 68f) * ndotl + spec * 0.45f).toInt().coerceIn(0, 255)
+                        val bl = ((132f + depthT * 88f) * ndotl + spec * 0.45f).toInt().coerceIn(0, 255)
+                        Color.rgb(r, g, bl)
+                    }
+                }
+            }
+        }
+
         val tris = mesh.triangles
         val nTris = tris.size / 3
         val visTri = IntArray(nTris)
         val visBucket = IntArray(nTris)
-        val visLit = FloatArray(nTris)
-        val visAvgZ = FloatArray(nTris)
         val bucketCounts = IntArray(256)
         var visCount = 0
-
-        // Studio key light (slightly top-right-front in Y-up space)
-        val lx = 0.28f; val ly = 0.36f; val lz = 0.89f
-        val cullBack = mesh.fullHead
 
         for (ti in 0 until nTris) {
             val base = ti * 3
             val a = tris[base]; val b = tris[base + 1]; val c = tris[base + 2]
-            val ux = rx[b] - rx[a]; val uy = ry[b] - ry[a]; val uz = rz[b] - rz[a]
-            val wx = rx[c] - rx[a]; val wy = ry[c] - ry[a]; val wz = rz[c] - rz[a]
-            var nx = uy * wz - uz * wy
-            var ny = uz * wx - ux * wz
-            var nz = ux * wy - uy * wx
-
-            if (cullBack && nz < -0.00005f) continue
-
-            val nLen = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-6f)
-            nx /= nLen; ny /= nLen; nz /= nLen
-            val ndotl = if (cullBack) {
-                (nx * lx + ny * ly + nz * lz).coerceIn(0.18f, 1.0f)
-            } else {
-                abs(nx * lx + ny * ly + nz * lz).coerceIn(0.18f, 1.0f)
+            if (cullBack) {
+                val ux = rx[b] - rx[a]; val uy = ry[b] - ry[a]
+                val wx = rx[c] - rx[a]; val wy = ry[c] - ry[a]
+                if (ux * wy - uy * wx < -0.00005f) continue
             }
 
             val az = (rz[a] + rz[b] + rz[c]) * 0.3333f
@@ -747,8 +776,6 @@ class FaceMesh3DView(context: Context) : View(context) {
 
             visTri[visCount] = ti
             visBucket[visCount] = bkt
-            visLit[visCount] = ndotl
-            visAvgZ[visCount] = az
             visCount++
         }
 
@@ -772,9 +799,6 @@ class FaceMesh3DView(context: Context) : View(context) {
         val tBuf = batchTexs ?: FloatArray(batchTris * 6).also { batchTexs = it }
         val cBuf = batchColors ?: IntArray(batchTris * 3).also { batchColors = it }
 
-        val usePhotoTex = renderStyle == "photo" && mesh.texture != null
-        val isWire = renderStyle == "wireframe"
-
         if (usePhotoTex) {
             val tex = mesh.texture!!
             if (cachedShaderMeshId != mesh.id || cachedBitmapShader == null) {
@@ -789,7 +813,6 @@ class FaceMesh3DView(context: Context) : View(context) {
         val texW = mesh.texture?.width?.toFloat() ?: 1f
         val texH = mesh.texture?.height?.toFloat() ?: 1f
         val mvu = mesh.vu; val mvv = mesh.vv
-        val isFace = mesh.isFaceVertex
 
         var bTris = 0
         fun flushBatch() {
@@ -812,50 +835,24 @@ class FaceMesh3DView(context: Context) : View(context) {
         }
 
         for (sIdx in 0 until visCount) {
-            val k = sortedIdx[sIdx]
-            val ti = visTri[k]
+            val ti = visTri[sortedIdx[sIdx]]
             val base = ti * 3
             val a = tris[base]; val b = tris[base + 1]; val c = tris[base + 2]
-            val ndotl = visLit[k]
 
             val vp = bTris * 6
             vBuf[vp] = sx[a]; vBuf[vp + 1] = sy[a]
             vBuf[vp + 2] = sx[b]; vBuf[vp + 3] = sy[b]
             vBuf[vp + 4] = sx[c]; vBuf[vp + 5] = sy[c]
 
-            val col = when {
-                usePhotoTex -> {
-                    tBuf[vp] = mvu[a] * texW; tBuf[vp + 1] = mvv[a] * texH
-                    tBuf[vp + 2] = mvu[b] * texW; tBuf[vp + 3] = mvv[b] * texH
-                    tBuf[vp + 4] = mvu[c] * texW; tBuf[vp + 5] = mvv[c] * texH
-                    val shade = (255f * (0.52f + 0.52f * ndotl)).toInt().coerceIn(0, 255)
-                    Color.rgb(shade, shade, shade)
-                }
-                isWire -> {
-                    // Subtle dark core occlusion pass so back edges never clutter wireframe
-                    val v = (14 + 26 * ndotl).toInt().coerceIn(0, 255)
-                    Color.rgb(v / 2, v, (v * 1.4f).toInt().coerceAtMost(255))
-                }
-                else -> {
-                    // Sculpted 3D Clay / Neon Depth Relief (highlights every nostril, eyelid, cheekbone)
-                    val depthT = ((visAvgZ[k] - minZ) / zRange).coerceIn(0f, 1f)
-                    val spec = ndotl.pow(10f) * 55f
-                    if (isFace[a]) {
-                        val r = ((28f + depthT * 38f) * ndotl + spec).toInt().coerceIn(0, 255)
-                        val g = ((128f + depthT * 118f) * ndotl + spec).toInt().coerceIn(0, 255)
-                        val bl = ((188f + depthT * 65f) * ndotl + spec).toInt().coerceIn(0, 255)
-                        Color.rgb(r, g, bl)
-                    } else {
-                        val r = ((32f + depthT * 32f) * ndotl + spec * 0.5f).toInt().coerceIn(0, 255)
-                        val g = ((56f + depthT * 68f) * ndotl + spec * 0.5f).toInt().coerceIn(0, 255)
-                        val bl = ((132f + depthT * 88f) * ndotl + spec * 0.5f).toInt().coerceIn(0, 255)
-                        Color.rgb(r, g, bl)
-                    }
-                }
+            if (usePhotoTex) {
+                tBuf[vp] = mvu[a] * texW; tBuf[vp + 1] = mvv[a] * texH
+                tBuf[vp + 2] = mvu[b] * texW; tBuf[vp + 3] = mvv[b] * texH
+                tBuf[vp + 4] = mvu[c] * texW; tBuf[vp + 5] = mvv[c] * texH
             }
 
+            // Smooth per-vertex Gouraud shading (zero polygon/ring banding!)
             val cp = bTris * 3
-            cBuf[cp] = col; cBuf[cp + 1] = col; cBuf[cp + 2] = col
+            cBuf[cp] = vColor[a]; cBuf[cp + 1] = vColor[b]; cBuf[cp + 2] = vColor[c]
             bTris++
             if (bTris >= batchTris) flushBatch()
         }

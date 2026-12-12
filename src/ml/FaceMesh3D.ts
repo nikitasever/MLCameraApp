@@ -12,6 +12,7 @@ export interface ExportMeshResult {
 
 interface NativeFaceMesh3D {
   analyzeFace3D(uri: string): Promise<FaceMesh3DResult | null>;
+  lockScanFrame(tag: string): Promise<string | null>;
   reconstructDense3DMM(
     imageUri: string | null,
     landmarks: number[],
@@ -39,6 +40,11 @@ const Native: NativeFaceMesh3D | undefined = NativeModules.MLFaceMesh3D;
 export async function analyzeFace3D(imageUri: string): Promise<FaceMesh3DResult | null> {
   if (!Native) return null;
   return Native.analyzeFace3D(imageUri);
+}
+
+export async function lockScanFrame(tag: string): Promise<string | null> {
+  if (!Native) return null;
+  return Native.lockScanFrame(tag);
 }
 
 export async function reconstructDense3DMM(

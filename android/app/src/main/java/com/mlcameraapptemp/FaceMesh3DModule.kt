@@ -102,6 +102,25 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun lockScanFrame(tag: String, promise: Promise) {
+        executor.execute {
+            try {
+                val safeTag = tag.replace(Regex("[^a-zA-Z0-9_-]"), "").ifEmpty { "front" }
+                val src = File(reactContext.cacheDir, "last_face_3d.jpg")
+                if (!src.exists()) {
+                    promise.resolve(null)
+                    return@execute
+                }
+                val dst = File(reactContext.cacheDir, "scan_${safeTag}_3d.jpg")
+                src.copyTo(dst, overwrite = true)
+                promise.resolve("file://${dst.absolutePath}")
+            } catch (e: Throwable) {
+                promise.reject("E_LOCK_SCAN", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
     fun reconstructDense3DMM(
         imageUri: String?,
         landmarks: ReadableArray,

@@ -11,6 +11,7 @@ import {
   Pressable,
   GestureResponderEvent,
   useWindowDimensions,
+  Vibration,
 } from 'react-native';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -25,12 +26,13 @@ import DetectionOverlay from '../components/DetectionOverlay';
 import ModeSelector from '../components/ModeSelector';
 import FaceMesh3DCanvas from '../components/FaceMesh3DCanvas';
 import Face3DStudioModal from '../components/Face3DStudioModal';
+import FaceScanOverlay, { GuidedScanStage } from '../components/FaceScanOverlay';
 import { useDetection } from '../hooks/useDetection';
 import { useAppSettings } from '../context/SettingsContext';
 import { useHistory } from '../context/HistoryContext';
 import { deleteTempPhoto } from '../utils/CacheManager';
 import { copyToClipboard, detectActionableLink } from '../utils/ImageTools';
-import { topActiveBlendshapes } from '../ml/FaceMesh3D';
+import { lockScanFrame, topActiveBlendshapes } from '../ml/FaceMesh3D';
 import { DetectedObject, DetectedText, FaceMesh3DResult } from '../types/detection';
 
 const SNAPSHOT_INTERVAL_MS = 150;
@@ -59,11 +61,17 @@ const CameraScreen: React.FC = () => {
   const [drowsyAlert, setDrowsyAlert] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [studioMesh, setStudioMesh] = useState<FaceMesh3DResult | null>(null);
-  // Guided 3-Angle Profile Scan (Front -> Left -> Right)
-  const [scanStage, setScanStage] = useState<'idle' | 'front' | 'side1' | 'side2'>('idle');
+  // Guided 5-Step KYC / FaceID Style Oval Progress Scan (Front -> Left -> Right -> Up -> Down -> Done)
+  const [scanStage, setScanStage] = useState<GuidedScanStage>('idle');
+  const [scanProgress, setScanProgress] = useState(0);
+  const [scanStageProgress, setScanStageProgress] = useState(0);
+  const [scanHint, setScanHint] = useState<string | null>(null);
   const scanFrontRef = useRef<FaceMesh3DResult | null>(null);
-  const scanSide1SignRef = useRef<number>(0);
-  const scanSide1RatioRef = useRef<number>(0);
+  const scanFrontHoldRef = useRef<number>(0);
+  const scanNeutralTurnXRef = useRef<number>(0);
+  const scanNeutralTiltYRef = useRef<number>(0);
+  const scanLockingRef = useRef<boolean>(false);
+  const scanDoneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const eyesWereOpenRef = useRef(true);
   const eyesClosedSinceRef = useRef<number | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -293,60 +301,211 @@ const CameraScreen: React.FC = () => {
     [activeMesh3D],
   );
 
-  // Cancel 3-angle scan if user switches away from 3D Mesh mode
+  const cancelGuidedScan = useCallback(() => {
+    if (scanDoneTimerRef.current) {
+      clearTimeout(scanDoneTimerRef.current);
+      scanDoneTimerRef.current = null;
+    }
+    scanLockingRef.current = false;
+    setScanStage('idle');
+    setScanProgress(0);
+    setScanStageProgress(0);
+    setScanHint(null);
+  }, []);
+
+  const openStudioLocked = useCallback(async (mesh: FaceMesh3DResult) => {
+    try {
+      const lockedUri = await lockScanFrame('studio');
+      setStudioMesh(lockedUri ? { ...mesh, sourceImageUri: lockedUri } : mesh);
+    } catch {
+      setStudioMesh(mesh);
+    }
+  }, []);
+
+  // Cancel KYC scan if user switches away from 3D Mesh mode
   useEffect(() => {
     if (mode !== 'mesh3d' && scanStage !== 'idle') {
-      setScanStage('idle');
+      cancelGuidedScan();
     }
-  }, [mode, scanStage]);
+  }, [mode, scanStage, cancelGuidedScan]);
 
-  // Guided 3-Angle Profile Scan state machine (Front -> Side 1 -> Side 2)
+  // Cleanup scan completion timer on unmount
   useEffect(() => {
-    if (scanStage === 'idle' || !activeMesh3D?.pose) return;
-    const yaw = activeMesh3D.pose.yaw ?? 0;
-    const absYaw = Math.abs(yaw);
+    return () => {
+      if (scanDoneTimerRef.current) clearTimeout(scanDoneTimerRef.current);
+    };
+  }, []);
+
+  // Guided 5-Step KYC / FaceID Oval Progress Scanner state machine
+  useEffect(() => {
+    if (scanStage === 'idle' || scanStage === 'done') return;
+    if (!activeMesh3D || activeMesh3D.landmarks.length < 468 * 3) {
+      setScanHint(null);
+      return;
+    }
+
+    const lms = activeMesh3D.landmarks;
+    const isMirrored = !useBackCamera && !photoMirrored;
+    const getX = (idx: number) => (isMirrored ? 1 - lms[idx * 3] : lms[idx * 3]);
+    const getY = (idx: number) => lms[idx * 3 + 1];
+
+    const noseX = getX(1);
+    const noseY = getY(1);
+    const leftCheekX = getX(234);
+    const rightCheekX = getX(454);
+    const leftCheekY = getY(234);
+    const rightCheekY = getY(454);
+    const topY = getY(10);
+    const chinY = getY(152);
+
+    const cheekMidX = (leftCheekX + rightCheekX) * 0.5;
+    const cheekMidY = (leftCheekY + rightCheekY) * 0.5;
+    const faceW = Math.max(0.05, Math.abs(rightCheekX - leftCheekX));
+    const faceH = Math.max(0.05, Math.abs(chinY - topY));
+    const faceCenterY = (topY + chinY) * 0.5;
+
+    // Alignment hints (like bank KYC)
+    if (faceW < 0.22) {
+      setScanHint('Поднесите телефон чуть ближе');
+      return;
+    }
+    if (faceW > 0.76) {
+      setScanHint('Отодвиньте телефон чуть дальше');
+      return;
+    }
+    if (Math.abs(cheekMidX - 0.5) > 0.24 || Math.abs(faceCenterY - 0.48) > 0.26) {
+      setScanHint('Расположите лицо по центру овала');
+      return;
+    }
+    setScanHint(null);
+
+    // Screen-aligned head turn & tilt normalized by face size (works identically on front & back camera!)
+    const screenTurnX = (noseX - cheekMidX) / faceW;
+    const screenTiltY = (noseY - cheekMidY) / faceH;
+    const absYaw = Math.abs(activeMesh3D.pose?.yaw ?? 0);
 
     if (scanStage === 'front') {
-      if (absYaw <= 12) {
-        scanFrontRef.current = activeMesh3D;
-        setScanStage('side1');
+      const straight = absYaw <= 11 && Math.abs(screenTurnX) <= 0.11;
+      if (!straight) {
+        scanFrontHoldRef.current = 0;
+        setScanStageProgress(0.15);
+        setScanProgress(3);
+        setScanHint('Посмотрите ровно прямо в камеру');
+        return;
+      }
+      scanFrontHoldRef.current += 1;
+      const frac = Math.min(1, scanFrontHoldRef.current / 2);
+      setScanStageProgress(frac);
+      setScanProgress(Math.round(frac * 20));
+
+      if (scanFrontHoldRef.current >= 2 && !scanLockingRef.current) {
+        scanLockingRef.current = true;
+        const capturedFront = activeMesh3D;
+        scanNeutralTurnXRef.current = screenTurnX;
+        scanNeutralTiltYRef.current = screenTiltY;
+
+        // Immediately lock frontal photo on disk so later side-profile frames NEVER overwrite it!
+        lockScanFrame('front')
+          .then((lockedUri) => {
+            scanFrontRef.current = lockedUri
+              ? { ...capturedFront, sourceImageUri: lockedUri }
+              : capturedFront;
+            Vibration.vibrate(25);
+            setScanStageProgress(0);
+            setScanProgress(20);
+            setScanStage('left');
+          })
+          .catch(() => {
+            scanFrontRef.current = capturedFront;
+            setScanStageProgress(0);
+            setScanProgress(20);
+            setScanStage('left');
+          })
+          .finally(() => {
+            scanLockingRef.current = false;
+          });
       }
       return;
     }
 
-    const proj = activeMesh3D.geometry?.profileProjection ?? 0;
-    const sinYaw = Math.max(0.25, Math.sin((absYaw * Math.PI) / 180));
-    const normProfile = proj / sinYaw;
-
-    if (scanStage === 'side1') {
-      if (absYaw >= 18) {
-        scanSide1SignRef.current = yaw >= 0 ? 1 : -1;
-        scanSide1RatioRef.current = normProfile;
-        setScanStage('side2');
+    if (scanStage === 'left') {
+      const deltaLeft = scanNeutralTurnXRef.current - screenTurnX;
+      const frac = Math.max(0, Math.min(1, deltaLeft / 0.15));
+      setScanStageProgress((prev) => Math.max(prev, frac));
+      setScanProgress((prev) => Math.max(prev, Math.round(20 + frac * 25)));
+      if (deltaLeft >= 0.14 || (absYaw >= 18 && deltaLeft > 0.08)) {
+        Vibration.vibrate(25);
+        setScanStageProgress(0);
+        setScanProgress(45);
+        setScanStage('right');
       }
       return;
     }
 
-    if (scanStage === 'side2') {
-      const sign = yaw >= 0 ? 1 : -1;
-      if (absYaw >= 18 && sign !== scanSide1SignRef.current) {
-        const avgRatio = (scanSide1RatioRef.current + normProfile) * 0.5;
-        const depthScale = Math.max(0.85, Math.min(1.45, avgRatio / 0.24));
+    if (scanStage === 'right') {
+      const deltaRight = screenTurnX - scanNeutralTurnXRef.current;
+      const frac = Math.max(0, Math.min(1, deltaRight / 0.15));
+      setScanStageProgress((prev) => Math.max(prev, frac));
+      setScanProgress((prev) => Math.max(prev, Math.round(45 + frac * 25)));
+      if (deltaRight >= 0.14 || (absYaw >= 18 && deltaRight > 0.08)) {
+        Vibration.vibrate(25);
+        setScanStageProgress(0);
+        setScanProgress(70);
+        setScanStage('up');
+      }
+      return;
+    }
+
+    if (scanStage === 'up') {
+      const deltaUp = scanNeutralTiltYRef.current - screenTiltY;
+      const frac = Math.max(0, Math.min(1, deltaUp / 0.052));
+      setScanStageProgress((prev) => Math.max(prev, frac));
+      setScanProgress((prev) => Math.max(prev, Math.round(70 + frac * 15)));
+      if (deltaUp >= 0.048) {
+        Vibration.vibrate(25);
+        setScanStageProgress(0);
+        setScanProgress(85);
+        setScanStage('down');
+      }
+      return;
+    }
+
+    if (scanStage === 'down') {
+      const deltaDown = screenTiltY - scanNeutralTiltYRef.current;
+      const frac = Math.max(0, Math.min(1, deltaDown / 0.052));
+      setScanStageProgress((prev) => Math.max(prev, frac));
+      setScanProgress((prev) => Math.max(prev, Math.round(85 + frac * 15)));
+      if (deltaDown >= 0.048) {
+        Vibration.vibrate([0, 35, 60, 45]);
+        setScanStageProgress(1);
+        setScanProgress(100);
+        setScanStage('done');
         const front = scanFrontRef.current ?? activeMesh3D;
-        setScanStage('idle');
-        setStudioMesh({
-          ...front,
-          depthScale,
-          profileCalibrated: true,
-        });
+        scanDoneTimerRef.current = setTimeout(() => {
+          setScanStage('idle');
+          setScanProgress(0);
+          setScanStageProgress(0);
+          setStudioMesh({
+            ...front,
+            depthScale: 1.0,
+            profileCalibrated: true,
+          });
+        }, 650);
       }
     }
-  }, [scanStage, activeMesh3D]);
+  }, [scanStage, activeMesh3D, useBackCamera, photoMirrored]);
 
   const startGuidedScan = useCallback(() => {
+    if (scanDoneTimerRef.current) {
+      clearTimeout(scanDoneTimerRef.current);
+      scanDoneTimerRef.current = null;
+    }
     scanFrontRef.current = null;
-    scanSide1SignRef.current = 0;
-    scanSide1RatioRef.current = 0;
+    scanFrontHoldRef.current = 0;
+    scanLockingRef.current = false;
+    setScanProgress(0);
+    setScanStageProgress(0);
+    setScanHint(null);
     setScanStage('front');
   }, []);
 
@@ -500,6 +659,7 @@ const CameraScreen: React.FC = () => {
       />
 
       {/* Top-right quick tools: HUD + 3D Studio + Mesh + Torch + Copy */}
+      {scanStage === 'idle' && (
       <View style={[styles.topRightTools, { top: insets.top + 10 }]}>
         {(mode === 'faces' || mode === 'mesh3d') && (
           <TouchableOpacity
@@ -512,13 +672,23 @@ const CameraScreen: React.FC = () => {
           </TouchableOpacity>
         )}
 
-        {mode === 'mesh3d' && activeMesh3D && !hudVisible && (
-          <TouchableOpacity
-            style={[styles.toolChip, styles.meshChipActive]}
-            onPress={() => setStudioMesh(activeMesh3D)}
-          >
-            <Text style={[styles.toolChipText, styles.toolChipTextActive]}>3D 360°</Text>
-          </TouchableOpacity>
+        {mode === 'mesh3d' && !hudVisible && scanStage === 'idle' && (
+          <>
+            <TouchableOpacity
+              style={[styles.toolChip, styles.scanChipActive]}
+              onPress={startGuidedScan}
+            >
+              <Text style={[styles.toolChipText, styles.toolChipTextActive]}>SCAN</Text>
+            </TouchableOpacity>
+            {activeMesh3D && (
+              <TouchableOpacity
+                style={[styles.toolChip, styles.meshChipActive]}
+                onPress={() => openStudioLocked(activeMesh3D)}
+              >
+                <Text style={[styles.toolChipText, styles.toolChipTextActive]}>3D 360°</Text>
+              </TouchableOpacity>
+            )}
+          </>
         )}
 
         {(mode === 'faces' || mode === 'smart') && (
@@ -549,34 +719,18 @@ const CameraScreen: React.FC = () => {
           </TouchableOpacity>
         )}
       </View>
-
-      {scanStage !== 'idle' && (
-        <View style={[styles.scanBanner, { top: insets.top + 52 }]}>
-          <View style={styles.scanTopRow}>
-            <Text style={styles.scanTitle}>
-              {scanStage === 'front'
-                ? '3D SCAN 1/3 · Look Straight'
-                : scanStage === 'side1'
-                  ? '3D SCAN 2/3 · Turn Head Left'
-                  : '3D SCAN 3/3 · Turn Head Right'}
-            </Text>
-            <TouchableOpacity onPress={() => setScanStage('idle')}>
-              <Text style={styles.scanCancel}>✕</Text>
-            </TouchableOpacity>
-          </View>
-          <View style={styles.scanTrack}>
-            <View
-              style={[
-                styles.scanFill,
-                {
-                  width:
-                    scanStage === 'front' ? '25%' : scanStage === 'side1' ? '62%' : '90%',
-                },
-              ]}
-            />
-          </View>
-        </View>
       )}
+
+      <FaceScanOverlay
+        stage={scanStage}
+        progress={scanProgress}
+        stageProgress={scanStageProgress}
+        faceDetected={Boolean(activeMesh3D && activeMesh3D.landmarks.length >= 468 * 3)}
+        hintOverride={scanHint}
+        topInset={insets.top}
+        bottomInset={insets.bottom}
+        onCancel={cancelGuidedScan}
+      />
 
       {drowsyAlert && (
         <View style={[styles.drowsyBanner, { top: insets.top + 52 }]}>
@@ -609,7 +763,7 @@ const CameraScreen: React.FC = () => {
       )}
 
       {/* Live 3D Mesh HUD + Open 3D Studio button */}
-      {mode === 'mesh3d' && activeMesh3D && hudVisible && (
+      {mode === 'mesh3d' && activeMesh3D && hudVisible && scanStage === 'idle' && (
         <View style={styles.mesh3dHud}>
           <View style={styles.hudRow}>
             <Text style={styles.hudCyan}>
@@ -627,7 +781,7 @@ const CameraScreen: React.FC = () => {
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.studioBtn}
-                onPress={() => setStudioMesh(activeMesh3D)}
+                onPress={() => openStudioLocked(activeMesh3D)}
               >
                 <Text style={styles.studioBtnText}>STUDIO</Text>
               </TouchableOpacity>
@@ -736,6 +890,7 @@ const CameraScreen: React.FC = () => {
         </View>
       )}
 
+      {scanStage === 'idle' && (
       <View style={styles.bottomControls}>
         <ModeSelector currentMode={mode} onModeChange={setMode} />
 
@@ -772,6 +927,7 @@ const CameraScreen: React.FC = () => {
           </TouchableOpacity>
         </View>
       </View>
+      )}
       <Face3DStudioModal
         visible={Boolean(studioMesh)}
         mesh={studioMesh}
@@ -827,6 +983,10 @@ const styles = StyleSheet.create({
   meshChipActive: {
     backgroundColor: '#00F0FF',
     borderColor: '#00F0FF',
+  },
+  scanChipActive: {
+    backgroundColor: '#FFD700',
+    borderColor: '#FFD700',
   },
   hudChipActive: {
     backgroundColor: '#00FF88',
