@@ -8,6 +8,7 @@ import { recognizeText } from '../ml/TextRecognizer';
 import { detectFaces } from '../ml/FaceDetector';
 import { deleteTempPhoto } from '../utils/CacheManager';
 import { useAppSettings } from '../context/SettingsContext';
+import { useHistory } from '../context/HistoryContext';
 
 interface UseDetectionReturn {
   results: DetectionResult | null;
@@ -19,11 +20,12 @@ interface UseDetectionReturn {
   toggleCamera: () => void;
   /** True while a previous image is still being processed (caller should skip capture). */
   isBusy: () => boolean;
-  processImage: (imageUri: string) => Promise<void>;
+  processImage: (imageUri: string, keepFile?: boolean) => Promise<void>;
 }
 
 export function useDetection(): UseDetectionReturn {
   const { confidenceThreshold, maxResults } = useAppSettings();
+  const { addEntry } = useHistory();
   const [results, setResults] = useState<DetectionResult | null>(null);
   const [mode, setModeState] = useState<DetectionMode>('smart');
   const [useBackCamera, setUseBackCamera] = useState(true);
@@ -34,7 +36,6 @@ export function useDetection(): UseDetectionReturn {
   const lastFpsUpdateRef = useRef(Date.now());
   const isProcessingRef = useRef(false);
   const mountedRef = useRef(true);
-  // Detection results are tied to the mode they were produced in; drop stale ones.
   const modeRef = useRef<DetectionMode>(mode);
   modeRef.current = mode;
 
@@ -57,9 +58,9 @@ export function useDetection(): UseDetectionReturn {
   }, []);
 
   const processImage = useCallback(
-    async (imageUri: string) => {
+    async (imageUri: string, keepFile = false) => {
       if (isProcessingRef.current) {
-        deleteTempPhoto(imageUri);
+        if (!keepFile) deleteTempPhoto(imageUri);
         return;
       }
       isProcessingRef.current = true;
@@ -71,7 +72,9 @@ export function useDetection(): UseDetectionReturn {
         if (requestedMode === 'objects') {
           next = { mode: 'objects', items: await detectObjects(imageUri, confidenceThreshold, maxResults) };
         } else if (requestedMode === 'text') {
-          next = { mode: 'text', items: await recognizeText(imageUri) };
+          const items = await recognizeText(imageUri);
+          items.filter((t) => t.isLicensePlate).forEach((p) => addEntry('plate', p.text, 'camera'));
+          next = { mode: 'text', items };
         } else if (requestedMode === 'faces') {
           next = { mode: 'faces', items: await detectFaces(imageUri) };
         } else {
@@ -82,6 +85,7 @@ export function useDetection(): UseDetectionReturn {
             detectFaces(imageUri).catch((e) => { console.warn('Faces error:', e); return []; }),
           ]);
           const licensePlates = texts.filter((t) => t.isLicensePlate);
+          licensePlates.forEach((p) => addEntry('plate', p.text, 'camera'));
           const otherTexts = texts.filter((t) => !t.isLicensePlate).slice(0, 3);
           next = {
             mode: 'smart',
@@ -99,10 +103,10 @@ export function useDetection(): UseDetectionReturn {
         console.warn('Detection error:', err);
       } finally {
         isProcessingRef.current = false;
-        deleteTempPhoto(imageUri);
+        if (!keepFile) deleteTempPhoto(imageUri);
       }
     },
-    [confidenceThreshold, maxResults, updateFps],
+    [confidenceThreshold, maxResults, updateFps, addEntry],
   );
 
   const setMode = useCallback((m: DetectionMode) => {

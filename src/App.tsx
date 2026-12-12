@@ -5,8 +5,10 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import CameraScreen from './screens/CameraScreen';
 import ResultsScreen from './screens/ResultsScreen';
+import HistoryScreen from './screens/HistoryScreen';
 import SettingsScreen from './screens/SettingsScreen';
 import { SettingsProvider } from './context/SettingsContext';
+import { HistoryProvider } from './context/HistoryContext';
 
 const Tab = createBottomTabNavigator();
 
@@ -20,6 +22,13 @@ const AnalyzeIcon: React.FC<{ color: string }> = ({ color }) => (
   <View style={[iconStyles.scanFrame, { borderColor: color }]}>
     <View style={[iconStyles.scanLine, { backgroundColor: color }]} />
     <View style={[iconStyles.scanLineShort, { backgroundColor: color }]} />
+  </View>
+);
+
+const HistoryIcon: React.FC<{ color: string }> = ({ color }) => (
+  <View style={[iconStyles.clockCircle, { borderColor: color }]}>
+    <View style={[iconStyles.clockHandV, { backgroundColor: color }]} />
+    <View style={[iconStyles.clockHandH, { backgroundColor: color }]} />
   </View>
 );
 
@@ -44,49 +53,59 @@ const App: React.FC = () => {
   return (
     <SafeAreaProvider>
       <SettingsProvider>
-        <NavigationContainer>
-          <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
-          <Tab.Navigator
-            screenOptions={{
-              headerShown: false,
-              tabBarStyle: {
-                backgroundColor: '#1A1A2E',
-                borderTopColor: 'rgba(255,255,255,0.08)',
-              },
-              tabBarActiveTintColor: '#00FF88',
-              tabBarInactiveTintColor: 'rgba(255,255,255,0.4)',
-              tabBarLabelStyle: {
-                fontSize: 12,
-                fontWeight: '600',
-              },
-            }}
-          >
-            <Tab.Screen
-              name="Camera"
-              component={CameraScreen}
-              options={{
-                tabBarLabel: 'Camera',
-                tabBarIcon: ({ color }) => <CameraIcon color={color} />,
+        <HistoryProvider>
+          <NavigationContainer>
+            <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
+            <Tab.Navigator
+              screenOptions={{
+                headerShown: false,
+                tabBarStyle: {
+                  backgroundColor: '#1A1A2E',
+                  borderTopColor: 'rgba(255,255,255,0.08)',
+                },
+                tabBarActiveTintColor: '#00FF88',
+                tabBarInactiveTintColor: 'rgba(255,255,255,0.4)',
+                tabBarLabelStyle: {
+                  fontSize: 11,
+                  fontWeight: '600',
+                },
               }}
-            />
-            <Tab.Screen
-              name="Results"
-              component={ResultsScreen}
-              options={{
-                tabBarLabel: 'Analyze',
-                tabBarIcon: ({ color }) => <AnalyzeIcon color={color} />,
-              }}
-            />
-            <Tab.Screen
-              name="Settings"
-              component={SettingsScreen}
-              options={{
-                tabBarLabel: 'Settings',
-                tabBarIcon: ({ color }) => <SettingsIcon color={color} />,
-              }}
-            />
-          </Tab.Navigator>
-        </NavigationContainer>
+            >
+              <Tab.Screen
+                name="Camera"
+                component={CameraScreen}
+                options={{
+                  tabBarLabel: 'Camera',
+                  tabBarIcon: ({ color }) => <CameraIcon color={color} />,
+                }}
+              />
+              <Tab.Screen
+                name="Results"
+                component={ResultsScreen}
+                options={{
+                  tabBarLabel: 'Analyze',
+                  tabBarIcon: ({ color }) => <AnalyzeIcon color={color} />,
+                }}
+              />
+              <Tab.Screen
+                name="History"
+                component={HistoryScreen}
+                options={{
+                  tabBarLabel: 'History',
+                  tabBarIcon: ({ color }) => <HistoryIcon color={color} />,
+                }}
+              />
+              <Tab.Screen
+                name="Settings"
+                component={SettingsScreen}
+                options={{
+                  tabBarLabel: 'Settings',
+                  tabBarIcon: ({ color }) => <SettingsIcon color={color} />,
+                }}
+              />
+            </Tab.Navigator>
+          </NavigationContainer>
+        </HistoryProvider>
       </SettingsProvider>
     </SafeAreaProvider>
   );
@@ -125,6 +144,28 @@ const iconStyles = StyleSheet.create({
     height: 2,
     borderRadius: 1,
     width: '65%',
+  },
+  clockCircle: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  clockHandV: {
+    position: 'absolute',
+    width: 2,
+    height: 6,
+    top: 3,
+    borderRadius: 1,
+  },
+  clockHandH: {
+    position: 'absolute',
+    width: 5,
+    height: 2,
+    right: 4,
+    borderRadius: 1,
   },
   sliders: {
     width: 20,

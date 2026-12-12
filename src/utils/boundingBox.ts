@@ -9,7 +9,7 @@ export interface ViewTransform {
 }
 
 /**
- * Transform for an image displayed with resizeMode "cover" (as the camera preview is)
+ * Transform for an image displayed with resizeMode "cover" (camera preview)
  * inside a view of viewWidth x viewHeight.
  */
 export function coverTransform(
@@ -19,6 +19,9 @@ export function coverTransform(
   viewHeight: number,
   mirror = false,
 ): ViewTransform {
+  if (frameWidth <= 0 || frameHeight <= 0 || viewWidth <= 0 || viewHeight <= 0) {
+    return { scale: 1, offsetX: 0, offsetY: 0, frameWidth: 1, mirror };
+  }
   const scale = Math.max(viewWidth / frameWidth, viewHeight / frameHeight);
   return {
     scale,
@@ -26,6 +29,29 @@ export function coverTransform(
     offsetY: (viewHeight - frameHeight * scale) / 2,
     frameWidth,
     mirror,
+  };
+}
+
+/**
+ * Transform for an image displayed with resizeMode "contain" (Analyze photo preview)
+ * inside a view of viewWidth x viewHeight.
+ */
+export function containTransform(
+  frameWidth: number,
+  frameHeight: number,
+  viewWidth: number,
+  viewHeight: number,
+): ViewTransform {
+  if (frameWidth <= 0 || frameHeight <= 0 || viewWidth <= 0 || viewHeight <= 0) {
+    return { scale: 1, offsetX: 0, offsetY: 0, frameWidth: 1, mirror: false };
+  }
+  const scale = Math.min(viewWidth / frameWidth, viewHeight / frameHeight);
+  return {
+    scale,
+    offsetX: (viewWidth - frameWidth * scale) / 2,
+    offsetY: (viewHeight - frameHeight * scale) / 2,
+    frameWidth,
+    mirror: false,
   };
 }
 
