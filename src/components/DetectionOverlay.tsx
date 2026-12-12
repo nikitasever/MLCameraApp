@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  BoundingBox,
   DetectionResult,
   DETECTION_COLORS,
   DetectedObject,
@@ -57,17 +58,48 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
       ? containTransform(frameWidth, frameHeight, size.width, size.height)
       : coverTransform(frameWidth, frameHeight, size.width, size.height, mirror);
 
-  const toView = (box: { x: number; y: number; width: number; height: number }) =>
-    applyTransform(box, transform);
+  const toView = (box: BoundingBox) => applyTransform(box, transform);
 
-  // ── Objects: boxes when available, otherwise scene-label pills ──
+  /** Clamp transformed box to viewport; return null if completely outside screen. */
+  const visibleBox = (raw: BoundingBox): BoundingBox | null => {
+    if (size.width <= 0 || size.height <= 0) return null;
+    const p = toView(raw);
+    const x1 = Math.max(0, p.x);
+    const y1 = Math.max(0, p.y);
+    const x2 = Math.min(size.width, p.x + p.width);
+    const y2 = Math.min(size.height, p.y + p.height);
+    if (x2 - x1 < 8 || y2 - y1 < 8) return null;
+    return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
+  };
+
+  /** Position tag above box normally, or inside top if box touches top edge; right-align near right edge. */
+  const tagPositionStyle = (pos: BoundingBox) => {
+    const minTop = fitMode === 'cover' ? insets.top + 32 : 28;
+    const insideTop = pos.y < minTop;
+    const alignRight = pos.x > size.width - 150;
+    return {
+      top: insideTop ? 4 : -26,
+      left: alignRight ? undefined : -1,
+      right: alignRight ? -1 : undefined,
+    };
+  };
+
   const renderObjects = (items: DetectedObject[], color: string) => {
-    const boxed = items.filter((i) => i.boundingBox.width > 0 && i.boundingBox.height > 0);
-    const plain = items.filter((i) => !(i.boundingBox.width > 0 && i.boundingBox.height > 0));
+    const boxed: { item: DetectedObject; pos: BoundingBox }[] = [];
+    const plain: DetectedObject[] = [];
+
+    for (const item of items) {
+      if (item.boundingBox.width > 0 && item.boundingBox.height > 0) {
+        const pos = visibleBox(item.boundingBox);
+        if (pos) boxed.push({ item, pos });
+      } else {
+        plain.push(item);
+      }
+    }
+
     return (
       <>
-        {boxed.map((item) => {
-          const pos = toView(item.boundingBox);
+        {boxed.map(({ item, pos }) => {
           const Wrapper = onObjectPress ? TouchableOpacity : View;
           return (
             <Wrapper
@@ -83,7 +115,7 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
               <View style={[styles.cornerTR, { borderColor: color }]} />
               <View style={[styles.cornerBL, { borderColor: color }]} />
               <View style={[styles.cornerBR, { borderColor: color }]} />
-              <View style={[styles.tag, { backgroundColor: 'rgba(0,0,0,0.78)' }]}>
+              <View style={[styles.tag, tagPositionStyle(pos), { backgroundColor: 'rgba(0,0,0,0.82)' }]}>
                 <Text style={[styles.tagText, { color }]} numberOfLines={1}>
                   {item.label} {Math.round(item.confidence * 100)}%
                 </Text>
@@ -111,9 +143,9 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
     );
   };
 
-  // ── Text box with license plate highlight & tap-to-copy ──
   const renderTextBox = (item: DetectedText, defaultColor: string) => {
-    const pos = toView(item.boundingBox);
+    const pos = visibleBox(item.boundingBox);
+    if (!pos) return null;
     const isPlate = item.isLicensePlate;
     const color = isPlate ? DETECTION_COLORS.licensePlate : defaultColor;
     const Wrapper = onTextPress ? TouchableOpacity : View;
@@ -125,7 +157,13 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
         onPress={onTextPress ? () => onTextPress(item) : undefined}
         style={[
           styles.box,
-          { left: pos.x, top: pos.y, width: Math.max(pos.width, 24), height: Math.max(pos.height, 20), borderColor: color },
+          {
+            left: pos.x,
+            top: pos.y,
+            width: Math.max(pos.width, 24),
+            height: Math.max(pos.height, 20),
+            borderColor: color,
+          },
         ]}
       >
         <View style={[styles.cornerTL, { borderColor: color }]} />
@@ -133,7 +171,13 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
         <View style={[styles.cornerBL, { borderColor: color }]} />
         <View style={[styles.cornerBR, { borderColor: color }]} />
 
-        <View style={[styles.tag, { backgroundColor: isPlate ? color : 'rgba(0,0,0,0.82)' }]}>
+        <View
+          style={[
+            styles.tag,
+            tagPositionStyle(pos),
+            { backgroundColor: isPlate ? color : 'rgba(0,0,0,0.84)' },
+          ]}
+        >
           <Text style={[styles.tagText, { color: isPlate ? '#FFF' : color }]} numberOfLines={1}>
             {isPlate ? `LP: ${item.text}` : item.text}
           </Text>
@@ -142,9 +186,9 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
     );
   };
 
-  // ── Face box with smile & eyes info ──
   const renderFaceBox = (item: DetectedFace, color: string) => {
-    const pos = toView(item.boundingBox);
+    const pos = visibleBox(item.boundingBox);
+    if (!pos) return null;
 
     const parts: string[] = [];
     if (item.smilingProbability != null) {
@@ -155,6 +199,8 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
       const avg = (item.leftEyeOpenProbability + item.rightEyeOpenProbability) / 2;
       if (avg < 0.3) parts.push('Eyes closed');
     }
+
+    const placeTagInside = pos.y + pos.height > size.height - 32;
 
     return (
       <View
@@ -168,13 +214,29 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
         <View style={[styles.cornerBR, { borderColor: color }]} />
 
         {parts.length > 0 && (
-          <View style={[styles.faceTag, { backgroundColor: 'rgba(0,0,0,0.78)' }]}>
+          <View
+            style={[
+              styles.faceTag,
+              placeTagInside ? { bottom: 4 } : { bottom: -26 },
+              { backgroundColor: 'rgba(0,0,0,0.82)' },
+            ]}
+          >
             <Text style={[styles.tagText, { color }]}>{parts.join(' \u00B7 ')}</Text>
           </View>
         )}
       </View>
     );
   };
+
+  const countVisible = (boxes: BoundingBox[]) =>
+    boxes.filter((b) => (b.width <= 0 || b.height <= 0 ? true : visibleBox(b) !== null)).length;
+
+  const visibleCount =
+    results.mode === 'smart'
+      ? countVisible(results.objects.map((o) => o.boundingBox)) +
+        countVisible(results.texts.map((t) => t.boundingBox)) +
+        countVisible(results.faces.map((f) => f.boundingBox))
+      : countVisible(results.items.map((i) => i.boundingBox));
 
   const renderContent = () => {
     if (results.mode === 'objects') {
@@ -198,11 +260,6 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
     return null;
   };
 
-  const totalCount =
-    results.mode === 'smart'
-      ? results.objects.length + results.texts.length + results.faces.length
-      : results.items.length;
-
   const isInteractive = Boolean(onTextPress || onObjectPress);
 
   return (
@@ -216,7 +273,7 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
       {showStats && (
         <View style={[styles.statsContainer, { top: insets.top + 12 }]} pointerEvents="none">
           <Text style={styles.statsText}>
-            {fps} FPS | {inferenceTime}ms | {totalCount} found
+            {fps > 0 ? `${fps} FPS` : '...'} | {inferenceTime}ms | {visibleCount} found
           </Text>
         </View>
       )}
@@ -255,16 +312,13 @@ const styles = StyleSheet.create({
   },
   tag: {
     position: 'absolute',
-    top: -26,
-    left: -1,
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 4,
-    maxWidth: 220,
+    maxWidth: 210,
   },
   faceTag: {
     position: 'absolute',
-    bottom: -26,
     left: -1,
     paddingHorizontal: 8,
     paddingVertical: 3,

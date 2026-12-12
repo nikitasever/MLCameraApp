@@ -10,6 +10,7 @@ import {
   Animated,
   Pressable,
   GestureResponderEvent,
+  useWindowDimensions,
 } from 'react-native';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -17,6 +18,7 @@ import {
   Camera,
   useCameraDevice,
   useCameraDevices,
+  useCameraFormat,
   useCameraPermission,
 } from 'react-native-vision-camera';
 import DetectionOverlay from '../components/DetectionOverlay';
@@ -28,7 +30,7 @@ import { deleteTempPhoto } from '../utils/CacheManager';
 import { copyToClipboard, detectActionableLink } from '../utils/ImageTools';
 import { DetectedObject, DetectedText } from '../types/detection';
 
-const SNAPSHOT_INTERVAL_MS = 600;
+const SNAPSHOT_INTERVAL_MS = 150;
 
 interface ToastState {
   message: string;
@@ -38,6 +40,7 @@ interface ToastState {
 const CameraScreen: React.FC = () => {
   const cameraRef = useRef<Camera>(null);
   const insets = useSafeAreaInsets();
+  const { width: screenW, height: screenH } = useWindowDimensions();
   const navigation = useNavigation<any>();
   const { showStats } = useAppSettings();
   const { addEntry } = useHistory();
@@ -73,6 +76,11 @@ const CameraScreen: React.FC = () => {
   const allDevices = useCameraDevices();
   const preferredDevice = useCameraDevice(useBackCamera ? 'back' : 'front');
   const device = preferredDevice ?? allDevices[0];
+  const screenRatio = Math.max(screenW, screenH) / Math.max(1, Math.min(screenW, screenH));
+  const format = useCameraFormat(device, [
+    { photoAspectRatio: screenRatio },
+    { photoResolution: { width: 1280, height: 720 } },
+  ]);
   const isActive = isFocused && appActive && !frozenUri;
 
   useEffect(() => {
@@ -303,6 +311,7 @@ const CameraScreen: React.FC = () => {
           ref={cameraRef}
           style={StyleSheet.absoluteFill}
           device={device}
+          format={format}
           isActive={isActive}
           photo={true}
           video={false}

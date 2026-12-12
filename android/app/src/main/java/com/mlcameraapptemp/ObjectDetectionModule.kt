@@ -23,8 +23,8 @@ import java.util.concurrent.Executors
 
 /**
  * On-device object detection with bounding boxes:
- * ML Kit Object Detection finds boxes, ML Kit Image Labeling names each crop.
- * Boxes are returned in the coordinates of the upright (EXIF-rotated) original image.
+ * ML Kit Object Detection finds boxes + coarse categories, and ML Kit Image Labeling
+ * refines each context-padded crop when confidence is high and consistent.
  */
 class ObjectDetectionModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -40,7 +40,16 @@ class ObjectDetectionModule(private val reactContext: ReactApplicationContext) :
                 .build()
         )
     }
-    private val labeler by lazy { ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS) }
+    private val labeler by lazy {
+        ImageLabeling.getClient(
+            ImageLabelerOptions.Builder()
+                .setConfidenceThreshold(0.70f)
+                .build()
+        )
+    }
+
+    // Labels frequently hallucinated by whole-scene labelers on small/dark non-animal crops
+    private val animalHallucinations = setOf("Dog", "Cat", "Pet", "Animal", "Mammal", "Carnivore", "Fur", "Snout", "Whiskers")
 
     override fun getName() = "MLObjectDetection"
 
@@ -70,7 +79,7 @@ class ObjectDetectionModule(private val reactContext: ReactApplicationContext) :
         require(bounds.outWidth > 0) { "Cannot decode image" }
 
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1600) sample *= 2
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1280) sample *= 2
         val raw = openStream(uriString).use {
             BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
         } ?: throw IllegalStateException("Cannot decode image")
@@ -96,7 +105,6 @@ class ObjectDetectionModule(private val reactContext: ReactApplicationContext) :
         }
 
         try {
-            // Scale factor back to the full-size upright image.
             val fullWidth = if (degrees == 90f || degrees == 270f) bounds.outHeight else bounds.outWidth
             val scale = fullWidth.toFloat() / bitmap.width
 
@@ -109,23 +117,41 @@ class ObjectDetectionModule(private val reactContext: ReactApplicationContext) :
                 val top = box.top.coerceIn(0, bitmap.height - 1)
                 val w = box.width().coerceAtMost(bitmap.width - left)
                 val h = box.height().coerceAtMost(bitmap.height - top)
-                if (w < 8 || h < 8) continue
+                if (w < 24 || h < 24) continue
 
-                var text = obj.labels.maxByOrNull { it.confidence }?.text ?: "Object"
-                var confidence = obj.labels.maxByOrNull { it.confidence }?.confidence?.toDouble() ?: 0.5
+                val coarse = obj.labels.maxByOrNull { it.confidence }
+                var text: String? = coarse?.text
+                var confidence: Double = coarse?.confidence?.toDouble() ?: 0.0
+
+                // Pad crop by 20% for visual context before running the scene labeler
+                val padX = (w * 0.20f).toInt()
+                val padY = (h * 0.20f).toInt()
+                val cLeft = (left - padX).coerceIn(0, bitmap.width - 1)
+                val cTop = (top - padY).coerceIn(0, bitmap.height - 1)
+                val cRight = (left + w + padX).coerceIn(cLeft + 1, bitmap.width)
+                val cBottom = (top + h + padY).coerceIn(cTop + 1, bitmap.height)
+
                 var crop: Bitmap? = null
                 try {
-                    crop = Bitmap.createBitmap(bitmap, left, top, w, h)
-                    val best = Tasks.await(labeler.process(InputImage.fromBitmap(crop, 0))).maxByOrNull { it.confidence }
-                    if (best != null) {
-                        text = best.text
-                        confidence = best.confidence.toDouble()
+                    crop = Bitmap.createBitmap(bitmap, cLeft, cTop, cRight - cLeft, cBottom - cTop)
+                    val labels = Tasks.await(labeler.process(InputImage.fromBitmap(crop, 0)))
+                    val isNonAnimalCoarse = coarse?.text in setOf("Plant", "Home good", "Food", "Fashion good", "Place")
+                    val candidate = labels
+                        .filter { !(isNonAnimalCoarse && it.text in animalHallucinations && it.confidence < 0.90f) }
+                        .maxByOrNull { it.confidence }
+
+                    if (candidate != null && candidate.confidence >= 0.72f) {
+                        text = candidate.text
+                        confidence = candidate.confidence.toDouble()
                     }
                 } catch (_: Throwable) {
-                    // keep the coarse ML Kit category
+                    // Keep the coarse ML Kit category if labeling fails
                 } finally {
                     crop?.recycle()
                 }
+
+                // Skip noisy unlabeled background boxes
+                if (text == null || confidence <= 0.0) continue
 
                 val map = Arguments.createMap()
                 map.putString("label", text)

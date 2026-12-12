@@ -32,8 +32,7 @@ export function useDetection(): UseDetectionReturn {
   const [inferenceTime, setInferenceTime] = useState(0);
   const [fps, setFps] = useState(0);
 
-  const frameCountRef = useRef(0);
-  const lastFpsUpdateRef = useRef(Date.now());
+  const lastFrameTimeRef = useRef<number | null>(null);
   const isProcessingRef = useRef(false);
   const mountedRef = useRef(true);
   const modeRef = useRef<DetectionMode>(mode);
@@ -47,14 +46,16 @@ export function useDetection(): UseDetectionReturn {
   }, []);
 
   const updateFps = useCallback(() => {
-    frameCountRef.current++;
     const now = Date.now();
-    const elapsed = now - lastFpsUpdateRef.current;
-    if (elapsed >= 1000) {
-      setFps(Math.round((frameCountRef.current * 1000) / elapsed));
-      frameCountRef.current = 0;
-      lastFpsUpdateRef.current = now;
+    if (lastFrameTimeRef.current != null) {
+      const delta = Math.max(1, now - lastFrameTimeRef.current);
+      const instant = 1000 / delta;
+      setFps((prev) => {
+        const smoothed = prev > 0 ? prev * 0.6 + instant * 0.4 : instant;
+        return smoothed < 10 ? Math.round(smoothed * 10) / 10 : Math.round(smoothed);
+      });
     }
+    lastFrameTimeRef.current = now;
   }, []);
 
   const processImage = useCallback(
