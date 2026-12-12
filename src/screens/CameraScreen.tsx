@@ -37,6 +37,14 @@ import { DetectedObject, DetectedText, FaceMesh3DResult } from '../types/detecti
 
 const SNAPSHOT_INTERVAL_MS = 150;
 
+function safeVibrate(pattern: number | number[]) {
+  try {
+    Vibration.vibrate(pattern);
+  } catch {
+    // ignore if vibrator unavailable
+  }
+}
+
 interface ToastState {
   message: string;
   link?: { type: 'url' | 'phone' | 'email'; href: string } | null;
@@ -410,7 +418,7 @@ const CameraScreen: React.FC = () => {
             scanFrontRef.current = lockedUri
               ? { ...capturedFront, sourceImageUri: lockedUri }
               : capturedFront;
-            Vibration.vibrate(25);
+            safeVibrate(25);
             setScanStageProgress(0);
             setScanProgress(20);
             setScanStage('left');
@@ -434,7 +442,7 @@ const CameraScreen: React.FC = () => {
       setScanStageProgress((prev) => Math.max(prev, frac));
       setScanProgress((prev) => Math.max(prev, Math.round(20 + frac * 25)));
       if (deltaLeft >= 0.14 || (absYaw >= 18 && deltaLeft > 0.08)) {
-        Vibration.vibrate(25);
+        safeVibrate(25);
         setScanStageProgress(0);
         setScanProgress(45);
         setScanStage('right');
@@ -448,7 +456,7 @@ const CameraScreen: React.FC = () => {
       setScanStageProgress((prev) => Math.max(prev, frac));
       setScanProgress((prev) => Math.max(prev, Math.round(45 + frac * 25)));
       if (deltaRight >= 0.14 || (absYaw >= 18 && deltaRight > 0.08)) {
-        Vibration.vibrate(25);
+        safeVibrate(25);
         setScanStageProgress(0);
         setScanProgress(70);
         setScanStage('up');
@@ -462,7 +470,7 @@ const CameraScreen: React.FC = () => {
       setScanStageProgress((prev) => Math.max(prev, frac));
       setScanProgress((prev) => Math.max(prev, Math.round(70 + frac * 15)));
       if (deltaUp >= 0.048) {
-        Vibration.vibrate(25);
+        safeVibrate(25);
         setScanStageProgress(0);
         setScanProgress(85);
         setScanStage('down');
@@ -476,7 +484,7 @@ const CameraScreen: React.FC = () => {
       setScanStageProgress((prev) => Math.max(prev, frac));
       setScanProgress((prev) => Math.max(prev, Math.round(85 + frac * 15)));
       if (deltaDown >= 0.048) {
-        Vibration.vibrate([0, 35, 60, 45]);
+        safeVibrate([0, 35, 60, 45]);
         setScanStageProgress(1);
         setScanProgress(100);
         setScanStage('done');
