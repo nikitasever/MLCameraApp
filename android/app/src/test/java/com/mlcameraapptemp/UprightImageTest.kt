@@ -73,6 +73,7 @@ class UprightImageTest {
             assertEquals(expectedBounds.first, detection.fullWidth)
             assertEquals(expectedBounds.second, detection.fullHeight)
             val columns = if (orientation >= 5) 2 else 3
+            val rows = if (orientation >= 5) 3 else 2
             for (cell in 0 until 6) {
                 val x = ((cell % columns + 0.5) * detection.bitmap.width / columns).toInt()
                 val y = ((cell / columns + 0.5) * detection.bitmap.height / rows).toInt()
