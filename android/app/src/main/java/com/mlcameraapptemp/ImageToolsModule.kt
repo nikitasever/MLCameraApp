@@ -5,16 +5,13 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import androidx.exifinterface.media.ExifInterface
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -84,64 +81,18 @@ class ImageToolsModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
-    private fun readExifDegrees(uriString: String): Float {
-        return try {
-            openStream(uriString).use { stream ->
-                when (ExifInterface(stream).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
-                )) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
-            }
-        } catch (_: Throwable) {
-            0f
-        }
-    }
-
-    private fun readUprightBounds(uriString: String): Pair<Int, Int> {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        openStream(uriString).use { BitmapFactory.decodeStream(it, null, bounds) }
-        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Cannot decode image bounds" }
-        val degrees = readExifDegrees(uriString)
-        return if (degrees == 90f || degrees == 270f) {
-            Pair(bounds.outHeight, bounds.outWidth)
-        } else {
-            Pair(bounds.outWidth, bounds.outHeight)
-        }
-    }
+    private fun readUprightBounds(uriString: String): Pair<Int, Int> =
+        UprightImage.readBounds { openStream(uriString) }
 
     private fun runCensor(
         uriString: String,
         boxes: ReadableArray,
         style: String,
     ): com.facebook.react.bridge.WritableMap {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        openStream(uriString).use { BitmapFactory.decodeStream(it, null, bounds) }
-        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Cannot decode image" }
-
-        val degrees = readExifDegrees(uriString)
-        val fullW = if (degrees == 90f || degrees == 270f) bounds.outHeight else bounds.outWidth
-        val fullH = if (degrees == 90f || degrees == 270f) bounds.outWidth else bounds.outHeight
-
-        var sample = 1
-        while (max(bounds.outWidth, bounds.outHeight) / sample > 2560) sample *= 2
-
-        val raw = openStream(uriString).use {
-            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-        } ?: throw IllegalStateException("Cannot decode image")
-
-        val upright = if (degrees == 0f) {
-            raw
-        } else {
-            val rotated = Bitmap.createBitmap(
-                raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(degrees) }, true
-            )
-            if (rotated !== raw) raw.recycle()
-            rotated
-        }
+        val frame = UprightImage.decode(2560) { openStream(uriString) }
+        val upright = frame.bitmap
+        val fullW = frame.fullWidth
+        val fullH = frame.fullHeight
 
         val mutable = upright.copy(Bitmap.Config.ARGB_8888, true)
         upright.recycle()

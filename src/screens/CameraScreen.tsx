@@ -31,6 +31,7 @@ import { useDetection } from '../hooks/useDetection';
 import { useAppSettings } from '../context/SettingsContext';
 import { useHistory } from '../context/HistoryContext';
 import { deleteTempPhoto } from '../utils/CacheManager';
+import { SerialTaskQueue } from '../utils/SerialTaskQueue';
 import { copyToClipboard, detectActionableLink } from '../utils/ImageTools';
 import { lockScanFrame, topActiveBlendshapes } from '../ml/FaceMesh3D';
 import { DetectedObject, DetectedText, FaceMesh3DResult } from '../types/detection';
@@ -52,6 +53,12 @@ interface ToastState {
 
 const CameraScreen: React.FC = () => {
   const cameraRef = useRef<Camera>(null);
+  const captureQueue = useMemo(() => new SerialTaskQueue(), []);
+  const manualCaptureRef = useRef(false);
+  const capturePhoto = useCallback(() => captureQueue.run(async () => {
+    if (!cameraRef.current) throw new Error('Camera unavailable');
+    return cameraRef.current.takePhoto({ flash: 'off', enableShutterSound: false });
+  }), [captureQueue]);
   const insets = useSafeAreaInsets();
   const { width: screenW, height: screenH } = useWindowDimensions();
   const navigation = useNavigation<any>();
@@ -100,6 +107,8 @@ const CameraScreen: React.FC = () => {
     toggleCamera,
     isBusy,
     processImage,
+    resetDetection,
+    releaseImage,
   } = useDetection();
 
   const { hasPermission, requestPermission } = useCameraPermission();
@@ -139,11 +148,11 @@ const CameraScreen: React.FC = () => {
   useEffect(() => {
     return () => {
       if (frozenUriRef.current) {
-        deleteTempPhoto(frozenUriRef.current);
+        releaseImage(frozenUriRef.current);
       }
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
-  }, []);
+  }, [releaseImage]);
 
   const showToast = useCallback((message: string, link?: ToastState['link']) => {
     setToast({ message, link });
@@ -165,20 +174,17 @@ const CameraScreen: React.FC = () => {
   busyRef.current = isBusy;
 
   useEffect(() => {
-    if (!isActive || !hasPermission || !device) return;
+    if (!isActive || !hasPermission || !device || capturing) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const tick = async () => {
       if (cancelled) return;
-      if (cameraRef.current && !busyRef.current()) {
+      if (cameraRef.current && !busyRef.current() && !manualCaptureRef.current) {
         try {
-          const photo = await cameraRef.current.takePhoto({
-            flash: 'off',
-            enableShutterSound: false,
-          });
+          const photo = await capturePhoto();
           const uri = `file://${photo.path}`;
-          if (cancelled) {
+          if (cancelled || manualCaptureRef.current) {
             deleteTempPhoto(uri);
           } else {
             const portrait = photo.orientation.startsWith('portrait');
@@ -200,7 +206,7 @@ const CameraScreen: React.FC = () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [isActive, hasPermission, device]);
+  }, [isActive, hasPermission, device, capturing, capturePhoto]);
 
   // Tap-to-focus handler
   const handleTapToFocus = useCallback(
@@ -225,54 +231,57 @@ const CameraScreen: React.FC = () => {
   // Freeze / Resume frame
   const handleToggleFreeze = useCallback(async () => {
     if (frozenUri) {
-      deleteTempPhoto(frozenUri);
+      resetDetection();
+      releaseImage(frozenUri);
       setFrozenUri(null);
       return;
     }
-    if (!cameraRef.current || capturing) return;
+    if (!cameraRef.current || manualCaptureRef.current) return;
+    manualCaptureRef.current = true;
+    resetDetection();
     setCapturing(true);
     try {
-      const photo = await cameraRef.current.takePhoto({
-        flash: 'off',
-        enableShutterSound: false,
-      });
+      const photo = await capturePhoto();
       const uri = `file://${photo.path}`;
       const portrait = photo.orientation.startsWith('portrait');
       const long = Math.max(photo.width, photo.height);
       const short = Math.min(photo.width, photo.height);
       setFrameSize(portrait ? { width: short, height: long } : { width: long, height: short });
+      setPhotoMirrored(Boolean(photo.isMirrored));
+      // The frozen-frame effect is the sole owner of scheduling inference.
       setFrozenUri(uri);
-      await processRef.current(uri, true);
     } catch {
       showToast('Could not freeze frame');
     } finally {
+      manualCaptureRef.current = false;
       setCapturing(false);
     }
-  }, [frozenUri, capturing, showToast]);
+  }, [frozenUri, capturePhoto, resetDetection, releaseImage, showToast]);
 
   // Capture photo and jump straight into Analyze tab
   const handleCaptureToAnalyze = useCallback(async () => {
-    if (capturing) return;
+    if (manualCaptureRef.current) return;
     if (frozenUri) {
+      resetDetection();
       navigation.navigate('Results', { capturedUri: frozenUri, initialMode: mode });
       setFrozenUri(null);
       return;
     }
     if (!cameraRef.current) return;
+    manualCaptureRef.current = true;
+    resetDetection();
     setCapturing(true);
     try {
-      const photo = await cameraRef.current.takePhoto({
-        flash: 'off',
-        enableShutterSound: false,
-      });
+      const photo = await capturePhoto();
       const uri = `file://${photo.path}`;
       navigation.navigate('Results', { capturedUri: uri, initialMode: mode });
     } catch {
       showToast('Capture failed');
     } finally {
+      manualCaptureRef.current = false;
       setCapturing(false);
     }
-  }, [capturing, frozenUri, mode, navigation, showToast]);
+  }, [capturePhoto, frozenUri, mode, navigation, resetDetection, showToast]);
 
   const handleTextPress = useCallback(
     (item: DetectedText) => {
@@ -905,9 +914,11 @@ const CameraScreen: React.FC = () => {
         <View style={styles.actionRow}>
           <TouchableOpacity
             style={styles.actionPill}
+            disabled={capturing}
             onPress={() => {
+              if (manualCaptureRef.current) return;
               if (frozenUri) {
-                deleteTempPhoto(frozenUri);
+                releaseImage(frozenUri);
                 setFrozenUri(null);
               }
               toggleCamera();

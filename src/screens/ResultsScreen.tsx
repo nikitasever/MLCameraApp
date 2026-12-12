@@ -19,11 +19,11 @@ import Face3DStudioModal from '../components/Face3DStudioModal';
 import { detectObjects } from '../ml/ObjectDetector';
 import { recognizeText } from '../ml/TextRecognizer';
 import { detectFaces } from '../ml/FaceDetector';
+import { blurPrivateImage } from '../ml/PrivacyBlur';
 import { analyzeFace3D, topActiveBlendshapes } from '../ml/FaceMesh3D';
 import { useAppSettings } from '../context/SettingsContext';
 import { useHistory } from '../context/HistoryContext';
 import {
-  BoundingBox,
   DetectedObject,
   DetectedText,
   DetectedFace,
@@ -32,7 +32,6 @@ import {
   DETECTION_COLORS,
 } from '../types/detection';
 import {
-  censorAndSaveImage,
   copyToClipboard,
   detectActionableLink,
   getImageSize,
@@ -209,31 +208,19 @@ const ResultsScreen: React.FC = () => {
     if (!imageUri || censoring) return;
     setCensoring(true);
     try {
-      const [faces, texts] = await Promise.all([
-        detectFaces(imageUri, false).catch(() => []),
-        recognizeText(imageUri).catch(() => []),
-      ]);
-      const plates = texts.filter((t) => t.isLicensePlate);
-      const faceCount = faces.length;
-      const plateCount = plates.length;
-      const boxes: BoundingBox[] = [
-        ...faces.map((f) => f.boundingBox),
-        ...plates.map((p) => p.boundingBox),
-      ];
-
-      if (boxes.length === 0) {
-        Alert.alert('Nothing to blur', 'No faces or license plates were detected on this photo.');
+      const saved = await blurPrivateImage(imageUri, censorStyle);
+      if (!saved) {
+        Alert.alert('Nothing to blur', 'No faces or license plates were detected. Automatic detection can miss sensitive areas; inspect the original before sharing.');
         return;
       }
 
-      const saved = await censorAndSaveImage(imageUri, boxes, censorStyle);
       setDisplayUri(saved.uri);
       setShowBoxes(false);
       showToast(
-        `Saved to Pictures/MLCamera (${faceCount} face, ${plateCount} plate)`,
+        `Saved to Pictures/MLCamera (${saved.faceCount} face, ${saved.plateCount} plate). Inspect before sharing.`,
       );
     } catch (err) {
-      Alert.alert('Privacy Blur Error', `${err}`);
+      Alert.alert('Privacy Blur Error', `Privacy Blur could not complete. Retry and inspect the image before sharing.\n${err}`);
     } finally {
       setCensoring(false);
     }
@@ -371,7 +358,7 @@ const ResultsScreen: React.FC = () => {
         <TouchableOpacity
           style={styles.pickButton}
           onPress={() => pickPhoto()}
-          disabled={loading}
+          disabled={loading || censoring}
         >
           <Text style={styles.pickButtonText}>Pick Photo</Text>
         </TouchableOpacity>
@@ -388,7 +375,7 @@ const ResultsScreen: React.FC = () => {
                 styles.modeChip,
                 active && { backgroundColor: m.color, borderColor: m.color },
               ]}
-              disabled={loading}
+              disabled={loading || censoring}
               onPress={() => {
                 if (imageUri) {
                   analyzeUri(imageUri, m.key);
