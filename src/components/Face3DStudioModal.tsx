@@ -27,6 +27,7 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
   const [renderStyle, setRenderStyle] = useState<RenderStyle>('depth');
   const [fullHead, setFullHead] = useState(true);
   const [autoRotate, setAutoRotate] = useState(true);
+  const [panelVisible, setPanelVisible] = useState(true);
   const [tab, setTab] = useState<InspectorTab>('muscles');
   const [onlyActive, setOnlyActive] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -82,7 +83,7 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
         </View>
 
         {/* Interactive 360-degree 3D viewport */}
-        <View style={styles.viewport}>
+        <View style={[styles.viewport, !panelVisible && styles.viewportFull]}>
           <FaceMesh3DCanvas
             style={StyleSheet.absoluteFill}
             landmarks={mesh.landmarks}
@@ -103,7 +104,7 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
               onPress={() => setFullHead((v) => !v)}
             >
               <Text style={[styles.styleChipText, fullHead && { color: '#000' }]}>
-                {fullHead ? 'Full Head' : 'Face Only'}
+                {fullHead ? 'Full Head' : 'Face'}
               </Text>
             </TouchableOpacity>
             {(['depth', 'wireframe', 'points'] as RenderStyle[]).map((s) => (
@@ -125,11 +126,21 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
                 {autoRotate ? 'Spin' : 'Static'}
               </Text>
             </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.styleChip, !panelVisible && styles.styleChipActive]}
+              onPress={() => setPanelVisible((v) => !v)}
+            >
+              <Text style={[styles.styleChipText, !panelVisible && { color: '#000' }]}>
+                {panelVisible ? 'Hide' : 'Panel'}
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
 
-        {/* Inspector tabs */}
-        <View style={styles.tabRow}>
+        {/* Inspector tabs & scrollable data (collapsible) */}
+        {panelVisible && (
+          <>
+            <View style={styles.tabRow}>
           <TouchableOpacity
             style={[styles.tabBtn, tab === 'muscles' && styles.tabBtnActive]}
             onPress={() => setTab('muscles')}
@@ -234,6 +245,8 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
             </View>
           )}
         </ScrollView>
+          </>
+        )}
 
         {toast && (
           <View style={styles.toast}>
@@ -313,6 +326,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(0, 240, 255, 0.30)',
     marginBottom: 12,
+  },
+  viewportFull: {
+    flex: 1,
+    height: undefined,
+    marginBottom: 4,
   },
   gestureHint: {
     position: 'absolute',

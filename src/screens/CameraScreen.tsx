@@ -57,6 +57,7 @@ const CameraScreen: React.FC = () => {
   const [toast, setToast] = useState<ToastState | null>(null);
   const [blinkCount, setBlinkCount] = useState(0);
   const [drowsyAlert, setDrowsyAlert] = useState(false);
+  const [hudVisible, setHudVisible] = useState(true);
   const [studioMesh, setStudioMesh] = useState<FaceMesh3DResult | null>(null);
   const eyesWereOpenRef = useRef(true);
   const eyesClosedSinceRef = useRef<number | null>(null);
@@ -436,8 +437,28 @@ const CameraScreen: React.FC = () => {
         onObjectPress={handleObjectPress}
       />
 
-      {/* Top-right quick tools: Torch + Mesh + Copy All */}
+      {/* Top-right quick tools: HUD + 3D Studio + Mesh + Torch + Copy */}
       <View style={[styles.topRightTools, { top: insets.top + 10 }]}>
+        {(mode === 'faces' || mode === 'mesh3d') && (
+          <TouchableOpacity
+            style={[styles.toolChip, hudVisible && styles.hudChipActive]}
+            onPress={() => setHudVisible((v) => !v)}
+          >
+            <Text style={[styles.toolChipText, hudVisible && styles.toolChipTextActive]}>
+              {hudVisible ? 'HUD' : 'HUD OFF'}
+            </Text>
+          </TouchableOpacity>
+        )}
+
+        {mode === 'mesh3d' && activeMesh3D && !hudVisible && (
+          <TouchableOpacity
+            style={[styles.toolChip, styles.meshChipActive]}
+            onPress={() => setStudioMesh(activeMesh3D)}
+          >
+            <Text style={[styles.toolChipText, styles.toolChipTextActive]}>3D 360°</Text>
+          </TouchableOpacity>
+        )}
+
         {(mode === 'faces' || mode === 'smart') && (
           <TouchableOpacity
             style={[styles.toolChip, showFaceMesh && styles.meshChipActive]}
@@ -498,21 +519,30 @@ const CameraScreen: React.FC = () => {
       )}
 
       {/* Live 3D Mesh HUD + Open 3D Studio button */}
-      {mode === 'mesh3d' && activeMesh3D && (
+      {mode === 'mesh3d' && activeMesh3D && hudVisible && (
         <View style={styles.mesh3dHud}>
           <View style={styles.hudRow}>
             <Text style={styles.hudCyan}>
-              3D Mesh · {activeMesh3D.landmarkCount} pts
+              3D Head · {activeMesh3D.landmarkCount} pts
               {activeMesh3D.pose
-                ? ` · Y${Math.round(activeMesh3D.pose.yaw ?? 0)}° P${Math.round(activeMesh3D.pose.pitch ?? 0)}° R${Math.round(activeMesh3D.pose.roll ?? 0)}°`
+                ? ` · Y${Math.round(activeMesh3D.pose.yaw ?? 0)}° P${Math.round(activeMesh3D.pose.pitch ?? 0)}°`
                 : ''}
             </Text>
-            <TouchableOpacity
-              style={styles.studioBtn}
-              onPress={() => setStudioMesh(activeMesh3D)}
-            >
-              <Text style={styles.studioBtnText}>3D STUDIO 360°</Text>
-            </TouchableOpacity>
+            <View style={styles.hudActions}>
+              <TouchableOpacity
+                style={styles.studioBtn}
+                onPress={() => setStudioMesh(activeMesh3D)}
+              >
+                <Text style={styles.studioBtnText}>3D STUDIO</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.hudCloseBtn}
+                onPress={() => setHudVisible(false)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <Text style={styles.hudCloseText}>✕</Text>
+              </TouchableOpacity>
+            </View>
           </View>
           {topMuscles.length > 0 && (
             <View style={styles.musclePillRow}>
@@ -529,8 +559,8 @@ const CameraScreen: React.FC = () => {
       )}
 
       {/* Live Face Biometrics HUD in Faces mode */}
-      {mode === 'faces' && primaryFace && (
-        <View style={styles.faceHud} pointerEvents="none">
+      {mode === 'faces' && primaryFace && hudVisible && (
+        <View style={styles.faceHud}>
           <View style={styles.hudRow}>
             <Text style={styles.hudPrimary}>
               {primaryFace.estimatedGender ?? 'Face'}
@@ -539,9 +569,18 @@ const CameraScreen: React.FC = () => {
                 ? ` (${Math.round(primaryFace.genderConfidence * 100)}%)`
                 : ''}
             </Text>
-            {primaryFace.faceShape && (
-              <Text style={styles.hudBadge}>Shape: {primaryFace.faceShape}</Text>
-            )}
+            <View style={styles.hudActions}>
+              {primaryFace.faceShape && (
+                <Text style={styles.hudBadge}>{primaryFace.faceShape}</Text>
+              )}
+              <TouchableOpacity
+                style={styles.hudCloseBtn}
+                onPress={() => setHudVisible(false)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <Text style={styles.hudCloseText}>✕</Text>
+              </TouchableOpacity>
+            </View>
           </View>
 
           <View style={styles.hudRow}>
@@ -692,6 +731,28 @@ const styles = StyleSheet.create({
   meshChipActive: {
     backgroundColor: '#00F0FF',
     borderColor: '#00F0FF',
+  },
+  hudChipActive: {
+    backgroundColor: '#00FF88',
+    borderColor: '#00FF88',
+  },
+  hudActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  hudCloseBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hudCloseText: {
+    color: '#FFF',
+    fontSize: 12,
+    fontWeight: '800',
   },
   drowsyBanner: {
     position: 'absolute',
