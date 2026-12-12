@@ -10,7 +10,15 @@ interface ExportObjResult {
 
 interface NativeFaceMesh3D {
   analyzeFace3D(uri: string): Promise<FaceMesh3DResult | null>;
-  exportObj(landmarks: number[], aspectRatio: number, fullHead: boolean): Promise<ExportObjResult>;
+  exportObj(
+    landmarks: number[],
+    vertexColors: number[] | null,
+    hairColor: number[] | null,
+    aspectRatio: number,
+    fullHead: boolean,
+    depthScale: number,
+    subdivLevels: number,
+  ): Promise<ExportObjResult>;
 }
 
 const Native: NativeFaceMesh3D | undefined = NativeModules.MLFaceMesh3D;
@@ -23,12 +31,21 @@ export async function analyzeFace3D(imageUri: string): Promise<FaceMesh3DResult 
 export async function exportFaceObj(
   mesh: FaceMesh3DResult,
   fullHead = true,
+  subdivLevels = 1,
 ): Promise<ExportObjResult> {
   if (!Native) {
     throw new Error('Native 3D Face Mesh module is unavailable');
   }
   const aspect = mesh.imageWidth > 0 ? mesh.imageHeight / mesh.imageWidth : 1;
-  return Native.exportObj(mesh.landmarks, aspect, fullHead);
+  return Native.exportObj(
+    mesh.landmarks,
+    mesh.vertexColors ?? null,
+    mesh.hairColor ?? null,
+    aspect,
+    fullHead,
+    mesh.depthScale ?? 1.0,
+    subdivLevels,
+  );
 }
 
 export function formatBlendshapeName(raw: string): string {

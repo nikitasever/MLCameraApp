@@ -39,6 +39,7 @@ export interface Face3DGeometry {
   noseLength: number;
   noseWidth: number;
   noseDepth: number;
+  profileProjection?: number;
   mouthWidth: number;
   mouthOpen: number;
   jawWidth: number;
@@ -49,6 +50,10 @@ export interface FaceMesh3DResult {
   imageHeight: number;
   landmarkCount: number;
   landmarks: number[]; // flat [x0, y0, z0, ...] (478 * 3)
+  vertexColors?: number[]; // flat [r0, g0, b0, ...] in 0..1
+  hairColor?: number[]; // [r, g, b] in 0..1
+  depthScale?: number; // calibrated from 3-angle profile scan (default 1.0)
+  profileCalibrated?: boolean;
   blendshapes: Record<string, number>;
   pose?: { yaw?: number; pitch?: number; roll?: number };
   geometry?: Face3DGeometry;

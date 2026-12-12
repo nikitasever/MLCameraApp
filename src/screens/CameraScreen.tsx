@@ -59,6 +59,11 @@ const CameraScreen: React.FC = () => {
   const [drowsyAlert, setDrowsyAlert] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [studioMesh, setStudioMesh] = useState<FaceMesh3DResult | null>(null);
+  // Guided 3-Angle Profile Scan (Front -> Left -> Right)
+  const [scanStage, setScanStage] = useState<'idle' | 'front' | 'side1' | 'side2'>('idle');
+  const scanFrontRef = useRef<FaceMesh3DResult | null>(null);
+  const scanSide1SignRef = useRef<number>(0);
+  const scanSide1RatioRef = useRef<number>(0);
   const eyesWereOpenRef = useRef(true);
   const eyesClosedSinceRef = useRef<number | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -288,6 +293,63 @@ const CameraScreen: React.FC = () => {
     [activeMesh3D],
   );
 
+  // Cancel 3-angle scan if user switches away from 3D Mesh mode
+  useEffect(() => {
+    if (mode !== 'mesh3d' && scanStage !== 'idle') {
+      setScanStage('idle');
+    }
+  }, [mode, scanStage]);
+
+  // Guided 3-Angle Profile Scan state machine (Front -> Side 1 -> Side 2)
+  useEffect(() => {
+    if (scanStage === 'idle' || !activeMesh3D?.pose) return;
+    const yaw = activeMesh3D.pose.yaw ?? 0;
+    const absYaw = Math.abs(yaw);
+
+    if (scanStage === 'front') {
+      if (absYaw <= 12) {
+        scanFrontRef.current = activeMesh3D;
+        setScanStage('side1');
+      }
+      return;
+    }
+
+    const proj = activeMesh3D.geometry?.profileProjection ?? 0;
+    const sinYaw = Math.max(0.25, Math.sin((absYaw * Math.PI) / 180));
+    const normProfile = proj / sinYaw;
+
+    if (scanStage === 'side1') {
+      if (absYaw >= 18) {
+        scanSide1SignRef.current = yaw >= 0 ? 1 : -1;
+        scanSide1RatioRef.current = normProfile;
+        setScanStage('side2');
+      }
+      return;
+    }
+
+    if (scanStage === 'side2') {
+      const sign = yaw >= 0 ? 1 : -1;
+      if (absYaw >= 18 && sign !== scanSide1SignRef.current) {
+        const avgRatio = (scanSide1RatioRef.current + normProfile) * 0.5;
+        const depthScale = Math.max(0.85, Math.min(1.45, avgRatio / 0.24));
+        const front = scanFrontRef.current ?? activeMesh3D;
+        setScanStage('idle');
+        setStudioMesh({
+          ...front,
+          depthScale,
+          profileCalibrated: true,
+        });
+      }
+    }
+  }, [scanStage, activeMesh3D]);
+
+  const startGuidedScan = useCallback(() => {
+    scanFrontRef.current = null;
+    scanSide1SignRef.current = 0;
+    scanSide1RatioRef.current = 0;
+    setScanStage('front');
+  }, []);
+
   // Primary face for live Biometrics HUD, Blink Counter, and Drowsiness Alert
   const primaryFace = useMemo(() => {
     if (!results) return null;
@@ -488,6 +550,34 @@ const CameraScreen: React.FC = () => {
         )}
       </View>
 
+      {scanStage !== 'idle' && (
+        <View style={[styles.scanBanner, { top: insets.top + 52 }]}>
+          <View style={styles.scanTopRow}>
+            <Text style={styles.scanTitle}>
+              {scanStage === 'front'
+                ? '3D SCAN 1/3 · Look Straight'
+                : scanStage === 'side1'
+                  ? '3D SCAN 2/3 · Turn Head Left'
+                  : '3D SCAN 3/3 · Turn Head Right'}
+            </Text>
+            <TouchableOpacity onPress={() => setScanStage('idle')}>
+              <Text style={styles.scanCancel}>✕</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={styles.scanTrack}>
+            <View
+              style={[
+                styles.scanFill,
+                {
+                  width:
+                    scanStage === 'front' ? '25%' : scanStage === 'side1' ? '62%' : '90%',
+                },
+              ]}
+            />
+          </View>
+        </View>
+      )}
+
       {drowsyAlert && (
         <View style={[styles.drowsyBanner, { top: insets.top + 52 }]}>
           <Text style={styles.drowsyText}>⚠ DROWSY ALERT · EYES CLOSED</Text>
@@ -530,10 +620,16 @@ const CameraScreen: React.FC = () => {
             </Text>
             <View style={styles.hudActions}>
               <TouchableOpacity
+                style={styles.scanBtn}
+                onPress={startGuidedScan}
+              >
+                <Text style={styles.studioBtnText}>3D SCAN</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
                 style={styles.studioBtn}
                 onPress={() => setStudioMesh(activeMesh3D)}
               >
-                <Text style={styles.studioBtnText}>3D STUDIO</Text>
+                <Text style={styles.studioBtnText}>STUDIO</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.hudCloseBtn}
@@ -829,9 +925,54 @@ const styles = StyleSheet.create({
   },
   studioBtn: {
     backgroundColor: '#00F0FF',
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 10,
+  },
+  scanBtn: {
+    backgroundColor: '#00FF88',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  scanBanner: {
+    position: 'absolute',
+    alignSelf: 'center',
+    width: '84%',
+    backgroundColor: 'rgba(10, 14, 32, 0.90)',
+    borderWidth: 1.5,
+    borderColor: '#00FF88',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  scanTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  scanTitle: {
+    color: '#00FF88',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  scanCancel: {
+    color: '#FFF',
+    fontSize: 14,
+    fontWeight: '800',
+    paddingHorizontal: 4,
+  },
+  scanTrack: {
+    height: 5,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    borderRadius: 3,
+    overflow: 'hidden',
+  },
+  scanFill: {
+    height: '100%',
+    backgroundColor: '#00F0FF',
+    borderRadius: 3,
   },
   studioBtnText: {
     color: '#000',

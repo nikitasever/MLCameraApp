@@ -19,10 +19,34 @@ class FaceMesh3DViewManager : SimpleViewManager<FaceMesh3DView>() {
             return
         }
         val out = FloatArray(arr.size())
-        for (i in 0 until arr.size()) {
-            out[i] = arr.getDouble(i).toFloat()
-        }
+        for (i in 0 until arr.size()) out[i] = arr.getDouble(i).toFloat()
         view.setLandmarks(out)
+    }
+
+    @ReactProp(name = "vertexColors")
+    fun setVertexColors(view: FaceMesh3DView, arr: ReadableArray?) {
+        if (arr == null || arr.size() == 0) {
+            view.setVertexColors(null)
+            return
+        }
+        val out = FloatArray(arr.size())
+        for (i in 0 until arr.size()) out[i] = arr.getDouble(i).toFloat()
+        view.setVertexColors(out)
+    }
+
+    @ReactProp(name = "hairColor")
+    fun setHairColor(view: FaceMesh3DView, arr: ReadableArray?) {
+        if (arr == null || arr.size() < 3) {
+            view.setHairColor(null)
+            return
+        }
+        view.setHairColor(
+            floatArrayOf(
+                arr.getDouble(0).toFloat(),
+                arr.getDouble(1).toFloat(),
+                arr.getDouble(2).toFloat(),
+            )
+        )
     }
 
     @ReactProp(name = "mode")
@@ -37,7 +61,7 @@ class FaceMesh3DViewManager : SimpleViewManager<FaceMesh3DView>() {
 
     @ReactProp(name = "renderStyle")
     fun setRenderStyle(view: FaceMesh3DView, style: String?) {
-        view.setRenderStyle(style ?: "depth")
+        view.setRenderStyle(style ?: "photo")
     }
 
     @ReactProp(name = "mirror")
@@ -48,6 +72,16 @@ class FaceMesh3DViewManager : SimpleViewManager<FaceMesh3DView>() {
     @ReactProp(name = "fullHead", defaultBoolean = true)
     fun setFullHead(view: FaceMesh3DView, fullHead: Boolean) {
         view.setFullHead(fullHead)
+    }
+
+    @ReactProp(name = "depthScale", defaultFloat = 1.0f)
+    fun setDepthScale(view: FaceMesh3DView, scale: Float) {
+        view.setDepthScale(scale)
+    }
+
+    @ReactProp(name = "subdivLevels", defaultInt = 1)
+    fun setSubdivLevels(view: FaceMesh3DView, levels: Int) {
+        view.setSubdivLevels(levels)
     }
 
     @ReactProp(name = "frameWidth")

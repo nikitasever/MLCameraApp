@@ -3,6 +3,7 @@ package com.mlcameraapptemp
 import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
@@ -28,10 +29,12 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * MediaPipe 478-point 3D Face Mesh + 52 ARKit Blendshapes + 3D Facial Geometry + Wavefront .OBJ export.
+ * MediaPipe 478-point 3D Face Mesh + 52 ARKit Blendshapes + Photo RGB sampling +
+ * High-Density (Std / HD / Ultra Loop Subdivision) Smooth-Normal Colored Wavefront .OBJ export.
  */
 class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -68,10 +71,29 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun exportObj(landmarks: ReadableArray, aspectRatio: Double, fullHead: Boolean, promise: Promise) {
+    fun exportObj(
+        landmarks: ReadableArray,
+        vertexColors: ReadableArray?,
+        hairColor: ReadableArray?,
+        aspectRatio: Double,
+        fullHead: Boolean,
+        depthScale: Double,
+        subdivLevels: Int,
+        promise: Promise,
+    ) {
         executor.execute {
             try {
-                promise.resolve(runExportObj(landmarks, aspectRatio, fullHead))
+                promise.resolve(
+                    runExportObj(
+                        landmarks,
+                        vertexColors,
+                        hairColor,
+                        aspectRatio,
+                        fullHead,
+                        depthScale,
+                        subdivLevels,
+                    )
+                )
             } catch (e: Throwable) {
                 promise.reject("E_EXPORT_OBJ", e.message, e)
             }
@@ -136,7 +158,6 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
             transformed
         }
 
-        // MediaPipe BitmapImageBuilder requires ARGB_8888
         return if (upright.config == Bitmap.Config.ARGB_8888) {
             upright
         } else {
@@ -144,6 +165,26 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
             upright.recycle()
             copy
         }
+    }
+
+    /** Sample smoothed 3x3 average RGB in [0..1] around normalized (nx, ny). */
+    private fun sampleRgb(bitmap: Bitmap, nx: Float, ny: Float): FloatArray {
+        val cx = (nx * (bitmap.width - 1)).roundToInt().coerceIn(0, bitmap.width - 1)
+        val cy = (ny * (bitmap.height - 1)).roundToInt().coerceIn(0, bitmap.height - 1)
+        var sr = 0f; var sg = 0f; var sb = 0f; var cnt = 0
+        for (dy in -1..1) {
+            val y = (cy + dy).coerceIn(0, bitmap.height - 1)
+            for (dx in -1..1) {
+                val x = (cx + dx).coerceIn(0, bitmap.width - 1)
+                val p = bitmap.getPixel(x, y)
+                sr += Color.red(p)
+                sg += Color.green(p)
+                sb += Color.blue(p)
+                cnt++
+            }
+        }
+        val denom = (cnt * 255f).coerceAtLeast(1f)
+        return floatArrayOf(sr / denom, sg / denom, sb / denom)
     }
 
     private fun runAnalyze(uriString: String): com.facebook.react.bridge.WritableMap? {
@@ -161,12 +202,32 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
             out.putInt("landmarkCount", lms.size)
 
             val flat = Arguments.createArray()
+            val colors = Arguments.createArray()
             for (lm in lms) {
                 flat.pushDouble(lm.x().toDouble())
                 flat.pushDouble(lm.y().toDouble())
                 flat.pushDouble(lm.z().toDouble())
+                val rgb = sampleRgb(bitmap, lm.x(), lm.y())
+                colors.pushDouble(rgb[0].toDouble())
+                colors.pushDouble(rgb[1].toDouble())
+                colors.pushDouble(rgb[2].toDouble())
             }
             out.putArray("landmarks", flat)
+            out.putArray("vertexColors", colors)
+
+            // Sample hair / upper scalp tone slightly above top-of-forehead #10
+            if (lms.size >= 153) {
+                val top = lms[10]
+                val chin = lms[152]
+                val hairX = (top.x() + (top.x() - chin.x()) * 0.28f).coerceIn(0.02f, 0.98f)
+                val hairY = (top.y() + (top.y() - chin.y()) * 0.28f).coerceIn(0.02f, 0.98f)
+                val hRgb = sampleRgb(bitmap, hairX, hairY)
+                val hArr = Arguments.createArray()
+                hArr.pushDouble(hRgb[0].toDouble())
+                hArr.pushDouble(hRgb[1].toDouble())
+                hArr.pushDouble(hRgb[2].toDouble())
+                out.putArray("hairColor", hArr)
+            }
 
             // 52 ARKit-compatible facial muscle blendshapes
             val blendMap = Arguments.createMap()
@@ -181,7 +242,7 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
             }
             out.putMap("blendshapes", blendMap)
 
-            // 3D Head Pose from 4x4 transformation matrix (column-major / OpenGL convention)
+            // 3D Head Pose from 4x4 transformation matrix
             val poseMap = Arguments.createMap()
             val matOpt = result.facialTransformationMatrixes()
             if (matOpt.isPresent && matOpt.get().isNotEmpty()) {
@@ -191,7 +252,6 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
                     for (v in m) matArr.pushDouble(v.toDouble())
                     out.putArray("matrix", matArr)
 
-                    // Extract Euler angles (degrees) from 4x4 rotation matrix
                     val r00 = m[0].toDouble()
                     val r10 = m[1].toDouble()
                     val r20 = m[2].toDouble()
@@ -207,12 +267,11 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
             }
             out.putMap("pose", poseMap)
 
-            // Individual 3D facial geometry measurements (aspect-corrected)
+            // Individual 3D facial geometry measurements
             if (lms.size >= 478) {
                 val aspect = bitmap.height.toDouble() / bitmap.width.toDouble()
                 fun dist3D(i: Int, j: Int): Double {
-                    val a = lms[i]
-                    val b = lms[j]
+                    val a = lms[i]; val b = lms[j]
                     val dx = (a.x() - b.x()).toDouble()
                     val dy = (a.y() - b.y()).toDouble() * aspect
                     val dz = (a.z() - b.z()).toDouble()
@@ -230,9 +289,11 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
                 geom.putDouble("ipdRatio", dist3D(468, 473) / faceWidth)
                 geom.putDouble("noseLength", dist3D(168, 2) / faceHeight)
                 geom.putDouble("noseWidth", dist3D(129, 358) / faceWidth)
-                // 3D depth protrusion of nose tip (#1) relative to cheek midpoint (#234, #454)
                 val cheekZ = (lms[234].z() + lms[454].z()) / 2.0
                 geom.putDouble("noseDepth", abs(cheekZ - lms[1].z()) / faceWidth)
+                // Horizontal nose projection vs cheek midpoint (used for 3-angle profile calibration)
+                val cheekX = (lms[234].x() + lms[454].x()) / 2.0
+                geom.putDouble("profileProjection", abs(lms[1].x() - cheekX) / faceHeight)
                 geom.putDouble("mouthWidth", dist3D(61, 291) / faceWidth)
                 geom.putDouble("mouthOpen", dist3D(13, 14) / dist3D(61, 291).coerceAtLeast(1e-4))
                 geom.putDouble("jawWidth", dist3D(172, 397) / faceWidth)
@@ -247,40 +308,84 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
 
     private fun runExportObj(
         landmarks: ReadableArray,
+        vertexColors: ReadableArray?,
+        hairColor: ReadableArray?,
         aspectRatio: Double,
         fullHead: Boolean,
+        depthScale: Double,
+        subdivLevels: Int,
     ): com.facebook.react.bridge.WritableMap {
         val raw = FloatArray(landmarks.size())
-        for (i in 0 until landmarks.size()) {
-            raw[i] = landmarks.getDouble(i).toFloat()
-        }
-        val mesh = FullHead3DBuilder.buildCenteredMesh(raw, aspectRatio.toFloat(), fullHead)
+        for (i in 0 until landmarks.size()) raw[i] = landmarks.getDouble(i).toFloat()
+
+        val vCols = if (vertexColors != null && vertexColors.size() > 0) {
+            FloatArray(vertexColors.size()) { vertexColors.getDouble(it).toFloat() }
+        } else null
+        val hCol = if (hairColor != null && hairColor.size() >= 3) {
+            floatArrayOf(
+                hairColor.getDouble(0).toFloat(),
+                hairColor.getDouble(1).toFloat(),
+                hairColor.getDouble(2).toFloat(),
+            )
+        } else null
+
+        val clampedSubdiv = subdivLevels.coerceIn(0, 2)
+        val mesh = FullHead3DBuilder.buildCenteredMesh(
+            landmarks = raw,
+            aspectHeightOverWidth = aspectRatio.toFloat(),
+            includeFullHead = fullHead,
+            vertexColors = vCols,
+            hairColor = hCol,
+            depthScale = depthScale.toFloat(),
+            subdivLevels = clampedSubdiv,
+        )
         val count = mesh.vx.size
 
-        val sb = StringBuilder(98304)
-        sb.append("# ML Camera 3D ${if (fullHead) "Full Head" else "Face"} Mesh\n")
-        sb.append("o FaceHead3D\n")
+        // Convert Y-down -> Y-up for standard 3D OBJ space and compute smooth vertex normals
+        val yUp = FloatArray(count) { -mesh.vy[it] }
+        // Flipping Y flips handedness, so swap (b, c) when computing normals & writing faces
+        val objTris = Array(mesh.triangles.size) { idx ->
+            val t = mesh.triangles[idx]
+            intArrayOf(t[0], t[2], t[1])
+        }
+        val (nx, ny, nz) = FullHead3DBuilder.computeSmoothNormals(mesh.vx, yUp, mesh.vz, objTris)
 
-        // Export Y-up, Z-forward right-handed 3D coordinates (Blender-ready)
+        val qualityTag = when (clampedSubdiv) {
+            2 -> "Ultra"
+            1 -> "HD"
+            else -> "Std"
+        }
+        val sb = StringBuilder(count * 80 + objTris.size * 28)
+        sb.append("# ML Camera 3D ${if (fullHead) "Full Head" else "Face"} Mesh ($qualityTag, ${count}v, ${objTris.size}f)\n")
+        sb.append("o FaceHead3D_$qualityTag\n")
+        sb.append("s 1\n")
+
+        // Vertices with per-vertex photo RGB colors (supported by Blender, MeshLab, CloudCompare)
         for (i in 0 until count) {
             sb.append(
                 String.format(
                     Locale.US,
-                    "v %.5f %.5f %.5f\n",
-                    mesh.vx[i],
-                    -mesh.vy[i],
-                    mesh.vz[i],
+                    "v %.5f %.5f %.5f %.4f %.4f %.4f\n",
+                    mesh.vx[i], yUp[i], mesh.vz[i],
+                    mesh.vr[i], mesh.vg[i], mesh.vb[i],
                 )
             )
         }
-
-        for (t in mesh.triangles) {
-            if (t[0] < count && t[1] < count && t[2] < count) {
-                sb.append("f ").append(t[0] + 1).append(' ').append(t[1] + 1).append(' ').append(t[2] + 1).append('\n')
+        // Smooth vertex normals
+        for (i in 0 until count) {
+            sb.append(String.format(Locale.US, "vn %.5f %.5f %.5f\n", nx[i], ny[i], nz[i]))
+        }
+        // Smooth-shaded triangles referencing vertex + normal indices
+        for (t in objTris) {
+            val a = t[0] + 1; val b = t[1] + 1; val c = t[2] + 1
+            if (a <= count && b <= count && c <= count) {
+                sb.append("f ").append(a).append("//").append(a).append(' ')
+                    .append(b).append("//").append(b).append(' ')
+                    .append(c).append("//").append(c).append('\n')
             }
         }
 
-        val fileName = "MLCamera_${if (fullHead) "Head3D" else "Face3D"}_${System.currentTimeMillis()}.obj"
+        val fileName = "MLCamera_${if (fullHead) "Head3D" else "Face3D"}_${qualityTag}_${System.currentTimeMillis()}.obj"
         val bytes = sb.toString().toByteArray(Charsets.UTF_8)
         var savedUri = ""
 
@@ -313,7 +418,7 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
         res.putString("fileName", fileName)
         res.putString("uri", savedUri)
         res.putInt("vertexCount", count)
-        res.putInt("triangleCount", mesh.triangles.size)
+        res.putInt("triangleCount", objTris.size)
         return res
     }
 }
