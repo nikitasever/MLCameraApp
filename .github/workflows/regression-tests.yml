@@ -54,9 +54,15 @@ jobs:
           from pathlib import Path
           log = Path(os.environ['RUNNER_TEMP']) / 'android-exif.log'
           if log.exists():
-              tail = log.read_text(errors='replace')[-12000:]
-              message = tail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-              print(f'::error title=Android EXIF regression failure::{message}')
+              text = log.read_text(errors='replace')
+              errors = '\n'.join(line for line in text.splitlines()
+                  if line.startswith('e:') or 'error:' in line.lower()
+                  or line.startswith('* What went wrong') or line.startswith('> ')
+                  or 'Execution failed' in line or 'Could not' in line)
+              for title, detail in [('Android compiler errors', errors[-3500:]),
+                                    ('Android EXIF regression failure', text[-3500:])]:
+                  message = detail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+                  print(f'::error title={title}::{message}')
       - name: Upload native test reports
         if: always()
         uses: actions/upload-artifact@v4
