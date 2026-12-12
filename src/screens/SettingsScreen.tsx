@@ -11,9 +11,11 @@ const SettingsScreen: React.FC = () => {
     confidenceThreshold: confidence,
     maxResults,
     showStats,
+    showFaceMesh,
     setConfidenceThreshold: setConfidence,
     setMaxResults,
     setShowStats,
+    setShowFaceMesh,
   } = useAppSettings();
 
   return (
@@ -73,15 +75,27 @@ const SettingsScreen: React.FC = () => {
             thumbColor="#FFF"
           />
         </View>
+
+        <View style={styles.switchRow}>
+          <Text style={styles.label}>Face Mesh & Pupil Tracking</Text>
+          <Switch
+            value={showFaceMesh}
+            onValueChange={setShowFaceMesh}
+            trackColor={{ true: '#00F0FF', false: 'rgba(255,255,255,0.2)' }}
+            thumbColor="#FFF"
+          />
+        </View>
       </View>
 
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Model Info</Text>
         <InfoRow label="Object Detection" value="ML Kit Object Detection + Labeling" />
         <InfoRow label="Text Recognition" value="ML Kit OCR" />
-        <InfoRow label="Face Detection" value="ML Kit Face" />
+        <InfoRow label="Face & Contours" value="ML Kit Face (Accurate)" />
+        <InfoRow label="Age & Gender" value="TFLite CNN (UTKFace)" />
+        <InfoRow label="Pupils & Gaze" value="On-device Iris CV" />
         <InfoRow label="License Plates" value="Pattern matching" />
-        <InfoRow label="Runtime" value="On-device (no internet)" />
+        <InfoRow label="Runtime" value="100% On-device (offline)" />
       </View>
 
       <View style={styles.section}>

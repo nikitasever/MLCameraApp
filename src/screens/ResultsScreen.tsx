@@ -50,7 +50,7 @@ const MODES: { key: DetectionMode; label: string; color: string }[] = [
 const ResultsScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const route = useRoute<any>();
-  const { confidenceThreshold, maxResults } = useAppSettings();
+  const { confidenceThreshold, maxResults, showFaceMesh } = useAppSettings();
   const { addEntry } = useHistory();
 
   const [imageUri, setImageUri] = useState<string | null>(null);
@@ -186,37 +186,22 @@ const ResultsScreen: React.FC = () => {
     showToast(`Copied ${allTexts.length} line(s)`);
   }, [allTexts, addEntry, showToast]);
 
-  // Privacy Blur: automatically blurs all detected faces & license plates and saves to Gallery
+  // Privacy Blur: detects ALL faces (multi-face mode) & license plates and saves to Gallery
   const handlePrivacyBlur = useCallback(async () => {
     if (!imageUri || censoring) return;
     setCensoring(true);
     try {
-      let boxes: BoundingBox[] = [];
-      let faceCount = 0;
-      let plateCount = 0;
-
-      if (detection?.mode === 'smart') {
-        faceCount = detection.faces.length;
-        const plates = detection.texts.filter((t) => t.isLicensePlate);
-        plateCount = plates.length;
-        boxes = [
-          ...detection.faces.map((f) => f.boundingBox),
-          ...plates.map((p) => p.boundingBox),
-        ];
-      } else {
-        // Run both face & text detection so Privacy Blur always catches both faces and plates
-        const [faces, texts] = await Promise.all([
-          detectFaces(imageUri).catch(() => []),
-          recognizeText(imageUri).catch(() => []),
-        ]);
-        const plates = texts.filter((t) => t.isLicensePlate);
-        faceCount = faces.length;
-        plateCount = plates.length;
-        boxes = [
-          ...faces.map((f) => f.boundingBox),
-          ...plates.map((p) => p.boundingBox),
-        ];
-      }
+      const [faces, texts] = await Promise.all([
+        detectFaces(imageUri, false).catch(() => []),
+        recognizeText(imageUri).catch(() => []),
+      ]);
+      const plates = texts.filter((t) => t.isLicensePlate);
+      const faceCount = faces.length;
+      const plateCount = plates.length;
+      const boxes: BoundingBox[] = [
+        ...faces.map((f) => f.boundingBox),
+        ...plates.map((p) => p.boundingBox),
+      ];
 
       if (boxes.length === 0) {
         Alert.alert('Nothing to blur', 'No faces or license plates were detected on this photo.');
@@ -234,7 +219,7 @@ const ResultsScreen: React.FC = () => {
     } finally {
       setCensoring(false);
     }
-  }, [imageUri, censoring, detection, censorStyle, showToast]);
+  }, [imageUri, censoring, censorStyle, showToast]);
 
   const renderItem = ({ item: row }: { item: ListRow }) => {
     if (row.kind === 'object') {
@@ -287,21 +272,64 @@ const ResultsScreen: React.FC = () => {
       );
     }
     const face = row.item;
-    const parts: string[] = [];
+    const headline: string[] = [];
+    if (face.estimatedGender) {
+      const conf = face.genderConfidence != null ? ` (${Math.round(face.genderConfidence * 100)}%)` : '';
+      headline.push(`${face.estimatedGender}${conf}`);
+    }
+    if (face.estimatedAge != null) headline.push(`~${face.estimatedAge} yrs`);
+    if (face.faceShape) headline.push(face.faceShape);
+
+    const details: string[] = [];
+    if (face.expression) details.push(`Expr: ${face.expression}`);
     if (face.smilingProbability != null) {
-      parts.push(`Smile: ${Math.round(face.smilingProbability * 100)}%`);
+      details.push(`Smile ${Math.round(face.smilingProbability * 100)}%`);
     }
     if (face.leftEyeOpenProbability != null && face.rightEyeOpenProbability != null) {
-      const avg = (face.leftEyeOpenProbability + face.rightEyeOpenProbability) / 2;
-      parts.push(`Eyes open: ${Math.round(avg * 100)}%`);
+      details.push(
+        `Eyes L:${Math.round(face.leftEyeOpenProbability * 100)}% R:${Math.round(face.rightEyeOpenProbability * 100)}%`,
+      );
     }
+    if (face.gazeDirection && face.gazeDirection !== 'Unknown') {
+      details.push(`Gaze: ${face.gazeDirection}`);
+    }
+    if (face.mouthOpenRatio != null) {
+      details.push(`Mouth: ${Math.round(face.mouthOpenRatio * 100)}%`);
+    }
+    if (face.symmetryScore != null) {
+      details.push(`Symmetry: ${face.symmetryScore}%`);
+    }
+    if (face.attentionScore != null) {
+      details.push(`Focus: ${face.attentionScore}%`);
+    }
+    if (face.headEulerAngleY != null) {
+      details.push(
+        `3D Y${Math.round(face.headEulerAngleY)}° P${Math.round(face.headEulerAngleX ?? 0)}° R${Math.round(face.headEulerAngleZ ?? 0)}°`,
+      );
+    }
+
+    const summaryText = [...headline, ...details].join(' · ');
+
     return (
-      <View style={styles.resultItem}>
-        <Text style={[styles.resultLabel, { color: DETECTION_COLORS.faces }]}>Face</Text>
-        <Text style={styles.resultValue}>
-          {parts.length > 0 ? parts.join(' \u00B7 ') : 'Detected'}
-        </Text>
-      </View>
+      <TouchableOpacity
+        style={styles.faceCard}
+        activeOpacity={0.75}
+        onPress={() => {
+          copyToClipboard(summaryText);
+          showToast('Copied face biometrics');
+        }}
+      >
+        <View style={styles.faceCardTop}>
+          <Text style={[styles.resultLabel, { color: DETECTION_COLORS.faces }]}>Face</Text>
+          <Text style={styles.faceHeadline}>
+            {headline.length > 0 ? headline.join(' · ') : 'Detected'}
+          </Text>
+          <Text style={styles.copyHint}>Copy</Text>
+        </View>
+        {details.length > 0 && (
+          <Text style={styles.faceDetails}>{details.join(' · ')}</Text>
+        )}
+      </TouchableOpacity>
     );
   };
 
@@ -371,6 +399,7 @@ const ResultsScreen: React.FC = () => {
                 frameHeight={imageDims.height}
                 fitMode="contain"
                 showStats={false}
+                showFaceMesh={showFaceMesh}
                 onTextPress={handleCopyText}
                 onObjectPress={handleCopyObject}
               />
@@ -591,6 +620,31 @@ const styles = StyleSheet.create({
     color: '#FFF',
     fontSize: 14,
     flex: 1,
+  },
+  faceCard: {
+    backgroundColor: 'rgba(255, 107, 157, 0.10)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 107, 157, 0.30)',
+    padding: 13,
+    borderRadius: 10,
+    marginBottom: 8,
+    gap: 6,
+  },
+  faceCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  faceHeadline: {
+    color: '#FFF',
+    fontSize: 14,
+    fontWeight: '700',
+    flex: 1,
+  },
+  faceDetails: {
+    color: 'rgba(255,255,255,0.78)',
+    fontSize: 12,
+    lineHeight: 18,
   },
   copyHint: {
     color: 'rgba(255,255,255,0.45)',

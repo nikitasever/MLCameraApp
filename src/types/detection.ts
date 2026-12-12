@@ -5,6 +5,30 @@ export interface BoundingBox {
   height: number;
 }
 
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export interface PupilData {
+  x: number;
+  y: number;
+  normX: number;
+  normY: number;
+  radius: number;
+}
+
+export interface FaceContours {
+  face?: Point2D[];
+  leftEye?: Point2D[];
+  rightEye?: Point2D[];
+  leftEyebrow?: Point2D[];
+  rightEyebrow?: Point2D[];
+  nose?: Point2D[];
+  upperLip?: Point2D[];
+  lowerLip?: Point2D[];
+}
+
 export interface DetectedObject {
   id: string;
   label: string;
@@ -22,6 +46,7 @@ export interface DetectedText {
 
 export interface DetectedFace {
   id: string;
+  trackingId?: number;
   boundingBox: BoundingBox;
   smilingProbability?: number;
   leftEyeOpenProbability?: number;
@@ -29,6 +54,18 @@ export interface DetectedFace {
   headEulerAngleX?: number;
   headEulerAngleY?: number;
   headEulerAngleZ?: number;
+  estimatedAge?: number;
+  estimatedGender?: 'Male' | 'Female';
+  genderConfidence?: number;
+  leftPupil?: PupilData;
+  rightPupil?: PupilData;
+  gazeDirection?: string;
+  mouthOpenRatio?: number;
+  expression?: string;
+  symmetryScore?: number;
+  faceShape?: string;
+  attentionScore?: number;
+  contours?: FaceContours;
 }
 
 export type DetectionMode = 'objects' | 'text' | 'faces' | 'smart';
@@ -59,20 +96,6 @@ export const DETECTION_COLORS: Record<string, string> = {
   faces: '#FF6B9D',
   smart: '#00BFFF',
   licensePlate: '#FF4500',
+  pupil: '#00F0FF',
+  mesh: '#00FF88',
 };
-
-export const COCO_LABELS: string[] = [
-  'person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train',
-  'truck', 'boat', 'traffic light', 'fire hydrant', 'stop sign',
-  'parking meter', 'bench', 'bird', 'cat', 'dog', 'horse', 'sheep',
-  'cow', 'elephant', 'bear', 'zebra', 'giraffe', 'backpack', 'umbrella',
-  'handbag', 'tie', 'suitcase', 'frisbee', 'skis', 'snowboard',
-  'sports ball', 'kite', 'baseball bat', 'baseball glove', 'skateboard',
-  'surfboard', 'tennis racket', 'bottle', 'wine glass', 'cup', 'fork',
-  'knife', 'spoon', 'bowl', 'banana', 'apple', 'sandwich', 'orange',
-  'broccoli', 'carrot', 'hot dog', 'pizza', 'donut', 'cake', 'chair',
-  'couch', 'potted plant', 'bed', 'dining table', 'toilet', 'tv',
-  'laptop', 'mouse', 'remote', 'keyboard', 'cell phone', 'microwave',
-  'oven', 'toaster', 'sink', 'refrigerator', 'book', 'clock', 'vase',
-  'scissors', 'teddy bear', 'hair drier', 'toothbrush',
-];

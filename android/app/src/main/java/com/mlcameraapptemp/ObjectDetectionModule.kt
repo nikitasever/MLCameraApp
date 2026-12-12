@@ -56,12 +56,27 @@ class ObjectDetectionModule(private val reactContext: ReactApplicationContext) :
             FaceDetectorOptions.Builder()
                 .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
                 .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+                .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
+                .setMinFaceSize(0.05f)
+                .enableTracking()
+                .build()
+        )
+    }
+
+    private val multiFaceDetector by lazy {
+        FaceDetection.getClient(
+            FaceDetectorOptions.Builder()
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+                .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
                 .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
                 .setContourMode(FaceDetectorOptions.CONTOUR_MODE_NONE)
                 .setMinFaceSize(0.05f)
                 .build()
         )
     }
+
+    private val faceBiometrics by lazy { FaceBiometricsAnalyzer(reactContext) }
 
     // Labels frequently hallucinated by whole-scene labelers on small/dark non-animal crops
     private val animalHallucinations = setOf(
@@ -82,10 +97,10 @@ class ObjectDetectionModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun detectFaces(uri: String, promise: Promise) {
+    fun detectFaces(uri: String, detailed: Boolean, promise: Promise) {
         executor.execute {
             try {
-                promise.resolve(runFaceDetection(uri))
+                promise.resolve(runFaceDetection(uri, detailed))
             } catch (e: Throwable) {
                 promise.reject("E_FACES", e.message, e)
             }
@@ -170,26 +185,15 @@ class ObjectDetectionModule(private val reactContext: ReactApplicationContext) :
         )
     }
 
-    private fun runFaceDetection(uriString: String): com.facebook.react.bridge.WritableArray {
+    private fun runFaceDetection(uriString: String, detailed: Boolean): com.facebook.react.bridge.WritableArray {
         val frame = decodeUpright(uriString, 1280)
         val bitmap = frame.bitmap
         try {
-            val faces = Tasks.await(faceDetector.process(InputImage.fromBitmap(bitmap, 0)))
+            val client = if (detailed) faceDetector else multiFaceDetector
+            val faces = Tasks.await(client.process(InputImage.fromBitmap(bitmap, 0)))
             val out = Arguments.createArray()
             for (face in faces) {
-                val box: Rect = face.boundingBox
-                val map = Arguments.createMap()
-                map.putDouble("x", box.left * frame.scaleX)
-                map.putDouble("y", box.top * frame.scaleY)
-                map.putDouble("width", box.width() * frame.scaleX)
-                map.putDouble("height", box.height() * frame.scaleY)
-                face.smilingProbability?.let { map.putDouble("smilingProbability", it.toDouble()) }
-                face.leftEyeOpenProbability?.let { map.putDouble("leftEyeOpenProbability", it.toDouble()) }
-                face.rightEyeOpenProbability?.let { map.putDouble("rightEyeOpenProbability", it.toDouble()) }
-                map.putDouble("headEulerAngleX", face.headEulerAngleX.toDouble())
-                map.putDouble("headEulerAngleY", face.headEulerAngleY.toDouble())
-                map.putDouble("headEulerAngleZ", face.headEulerAngleZ.toDouble())
-                out.pushMap(map)
+                out.pushMap(faceBiometrics.analyzeFace(bitmap, face, frame.scaleX, frame.scaleY))
             }
             return out
         } finally {

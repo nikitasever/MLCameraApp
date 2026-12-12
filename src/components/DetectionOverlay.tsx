@@ -9,6 +9,8 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   BoundingBox,
+  Point2D,
+  PupilData,
   DetectionResult,
   DETECTION_COLORS,
   DetectedObject,
@@ -25,6 +27,7 @@ interface DetectionOverlayProps {
   fps?: number;
   mirror?: boolean;
   showStats?: boolean;
+  showFaceMesh?: boolean;
   fitMode?: 'cover' | 'contain';
   onTextPress?: (item: DetectedText) => void;
   onObjectPress?: (item: DetectedObject) => void;
@@ -38,6 +41,7 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
   fps = 0,
   mirror = false,
   showStats = true,
+  showFaceMesh = true,
   fitMode = 'cover',
   onTextPress,
   onObjectPress,
@@ -60,6 +64,14 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
 
   const toView = (box: BoundingBox) => applyTransform(box, transform);
 
+  const toViewPoint = (pt: Point2D): Point2D => {
+    const x = transform.mirror ? transform.frameWidth - pt.x : pt.x;
+    return {
+      x: x * transform.scale + transform.offsetX,
+      y: pt.y * transform.scale + transform.offsetY,
+    };
+  };
+
   /** Clamp transformed box to viewport; return null if completely outside screen. */
   const visibleBox = (raw: BoundingBox): BoundingBox | null => {
     if (size.width <= 0 || size.height <= 0) return null;
@@ -72,11 +84,10 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
     return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
   };
 
-  /** Position tag above box normally, or inside top if box touches top edge; right-align near right edge. */
   const tagPositionStyle = (pos: BoundingBox) => {
     const minTop = fitMode === 'cover' ? insets.top + 32 : 28;
     const insideTop = pos.y < minTop;
-    const alignRight = pos.x > size.width - 150;
+    const alignRight = pos.x > size.width - 160;
     return {
       top: insideTop ? 4 : -26,
       left: alignRight ? undefined : -1,
@@ -186,46 +197,139 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
     );
   };
 
+  const renderContourDots = (pts: Point2D[] | undefined, color: string, keyPrefix: string, dotSize = 3.5) => {
+    if (!pts || pts.length === 0) return null;
+    const half = dotSize / 2;
+    return pts.map((pt, idx) => {
+      const vp = toViewPoint(pt);
+      if (vp.x < 0 || vp.x > size.width || vp.y < 0 || vp.y > size.height) return null;
+      return (
+        <View
+          key={`${keyPrefix}_${idx}`}
+          pointerEvents="none"
+          style={[
+            styles.meshDot,
+            {
+              left: vp.x - half,
+              top: vp.y - half,
+              width: dotSize,
+              height: dotSize,
+              borderRadius: half,
+              backgroundColor: color,
+            },
+          ]}
+        />
+      );
+    });
+  };
+
+  const renderPupilReticle = (pupil: PupilData | undefined, key: string) => {
+    if (!pupil) return null;
+    const vp = toViewPoint(pupil);
+    if (vp.x < 0 || vp.x > size.width || vp.y < 0 || vp.y > size.height) return null;
+    const r = Math.max(7, Math.min(18, pupil.radius * transform.scale * 1.15));
+    return (
+      <View
+        key={key}
+        pointerEvents="none"
+        style={[
+          styles.pupilRing,
+          {
+            left: vp.x - r,
+            top: vp.y - r,
+            width: r * 2,
+            height: r * 2,
+            borderRadius: r,
+          },
+        ]}
+      >
+        <View style={styles.pupilCrossH} />
+        <View style={styles.pupilCrossV} />
+        <View style={styles.pupilCenter} />
+      </View>
+    );
+  };
+
   const renderFaceBox = (item: DetectedFace, color: string) => {
     const pos = visibleBox(item.boundingBox);
     if (!pos) return null;
 
-    const parts: string[] = ['Face'];
-    if (item.smilingProbability != null) {
-      const pct = Math.round(item.smilingProbability * 100);
-      if (pct >= 55) parts.push(`Smile ${pct}%`);
-    }
-    if (item.leftEyeOpenProbability != null && item.rightEyeOpenProbability != null) {
-      const avg = (item.leftEyeOpenProbability + item.rightEyeOpenProbability) / 2;
-      if (avg < 0.35) parts.push('Eyes closed');
-    }
-    if (item.headEulerAngleY != null && Math.abs(item.headEulerAngleY) > 22) {
-      parts.push(item.headEulerAngleY > 0 ? 'Turned L' : 'Turned R');
+    const headerParts: string[] = [];
+    if (item.estimatedGender) headerParts.push(item.estimatedGender);
+    if (item.estimatedAge != null) headerParts.push(`~${item.estimatedAge}y`);
+    if (item.expression && item.expression !== 'Neutral') {
+      headerParts.push(item.expression);
+    } else if (headerParts.length === 0) {
+      headerParts.push('Face');
     }
 
-    const placeTagInside = pos.y + pos.height > size.height - 32;
+    const subParts: string[] = [];
+    if (item.leftEyeOpenProbability != null && item.rightEyeOpenProbability != null) {
+      const l = Math.round(item.leftEyeOpenProbability * 100);
+      const r = Math.round(item.rightEyeOpenProbability * 100);
+      subParts.push(`Eyes ${l}%/${r}%`);
+    }
+    if (item.gazeDirection && item.gazeDirection !== 'Unknown') {
+      const gaze =
+        mirror && item.gazeDirection === 'Left'
+          ? 'Right'
+          : mirror && item.gazeDirection === 'Right'
+            ? 'Left'
+            : item.gazeDirection;
+      subParts.push(`Gaze: ${gaze}`);
+    }
+
+    const placeBottomInside = pos.y + pos.height > size.height - 34;
 
     return (
-      <View
-        key={item.id}
-        pointerEvents="none"
-        style={[styles.box, { left: pos.x, top: pos.y, width: pos.width, height: pos.height, borderColor: color }]}
-      >
-        <View style={[styles.cornerTL, { borderColor: color }]} />
-        <View style={[styles.cornerTR, { borderColor: color }]} />
-        <View style={[styles.cornerBL, { borderColor: color }]} />
-        <View style={[styles.cornerBR, { borderColor: color }]} />
+      <React.Fragment key={item.id}>
+        {/* Neon Face Mesh + Pupil Reticles */}
+        {showFaceMesh && item.contours && (
+          <>
+            {renderContourDots(item.contours.face, 'rgba(255, 107, 157, 0.72)', `${item.id}_f`, 3)}
+            {renderContourDots(item.contours.leftEyebrow, '#00BFFF', `${item.id}_lb`, 3.5)}
+            {renderContourDots(item.contours.rightEyebrow, '#00BFFF', `${item.id}_rb`, 3.5)}
+            {renderContourDots(item.contours.leftEye, '#00F0FF', `${item.id}_le`, 3.5)}
+            {renderContourDots(item.contours.rightEye, '#00F0FF', `${item.id}_re`, 3.5)}
+            {renderContourDots(item.contours.nose, '#00FF88', `${item.id}_n`, 3.5)}
+            {renderContourDots(item.contours.upperLip, '#FFD700', `${item.id}_ul`, 3.2)}
+            {renderContourDots(item.contours.lowerLip, '#FFD700', `${item.id}_ll`, 3.2)}
+          </>
+        )}
+        {showFaceMesh && renderPupilReticle(item.leftPupil, `${item.id}_lp`)}
+        {showFaceMesh && renderPupilReticle(item.rightPupil, `${item.id}_rp`)}
 
+        {/* Face Bounding Box */}
         <View
-          style={[
-            styles.faceTag,
-            placeTagInside ? { bottom: 4 } : { bottom: -26 },
-            { backgroundColor: 'rgba(0,0,0,0.82)' },
-          ]}
+          pointerEvents="none"
+          style={[styles.box, { left: pos.x, top: pos.y, width: pos.width, height: pos.height, borderColor: color }]}
         >
-          <Text style={[styles.tagText, { color }]}>{parts.join(' \u00B7 ')}</Text>
+          <View style={[styles.cornerTL, { borderColor: color }]} />
+          <View style={[styles.cornerTR, { borderColor: color }]} />
+          <View style={[styles.cornerBL, { borderColor: color }]} />
+          <View style={[styles.cornerBR, { borderColor: color }]} />
+
+          <View style={[styles.tag, tagPositionStyle(pos), { backgroundColor: 'rgba(0,0,0,0.84)' }]}>
+            <Text style={[styles.tagText, { color }]} numberOfLines={1}>
+              {headerParts.join(' · ')}
+            </Text>
+          </View>
+
+          {subParts.length > 0 && (
+            <View
+              style={[
+                styles.faceTag,
+                placeBottomInside ? { bottom: 4 } : { bottom: -26 },
+                { backgroundColor: 'rgba(0,0,0,0.82)' },
+              ]}
+            >
+              <Text style={[styles.subTagText, { color: '#00F0FF' }]} numberOfLines={1}>
+                {subParts.join(' · ')}
+              </Text>
+            </View>
+          )}
         </View>
-      </View>
+      </React.Fragment>
     );
   };
 
@@ -316,7 +420,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 4,
-    maxWidth: 210,
+    maxWidth: 230,
   },
   faceTag: {
     position: 'absolute',
@@ -324,10 +428,43 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 4,
+    maxWidth: 230,
   },
   tagText: {
     fontSize: 12,
     fontWeight: '700',
+  },
+  subTagText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  meshDot: {
+    position: 'absolute',
+  },
+  pupilRing: {
+    position: 'absolute',
+    borderWidth: 1.5,
+    borderColor: '#00F0FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pupilCrossH: {
+    position: 'absolute',
+    width: '130%',
+    height: 1,
+    backgroundColor: 'rgba(0, 240, 255, 0.7)',
+  },
+  pupilCrossV: {
+    position: 'absolute',
+    height: '130%',
+    width: 1,
+    backgroundColor: 'rgba(0, 240, 255, 0.7)',
+  },
+  pupilCenter: {
+    width: 3,
+    height: 3,
+    borderRadius: 1.5,
+    backgroundColor: '#FFF',
   },
   labelsContainer: {
     position: 'absolute',

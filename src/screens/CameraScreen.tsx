@@ -42,7 +42,7 @@ const CameraScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const { width: screenW, height: screenH } = useWindowDimensions();
   const navigation = useNavigation<any>();
-  const { showStats } = useAppSettings();
+  const { showStats, showFaceMesh, setShowFaceMesh } = useAppSettings();
   const { addEntry } = useHistory();
 
   const [frameSize, setFrameSize] = useState({ width: 1080, height: 1920 });
@@ -52,6 +52,10 @@ const CameraScreen: React.FC = () => {
   const [frozenUri, setFrozenUri] = useState<string | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [blinkCount, setBlinkCount] = useState(0);
+  const [drowsyAlert, setDrowsyAlert] = useState(false);
+  const eyesWereOpenRef = useRef(true);
+  const eyesClosedSinceRef = useRef<number | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Tap-to-focus reticle state
@@ -271,6 +275,42 @@ const CameraScreen: React.FC = () => {
     return [];
   }, [results]);
 
+  // Primary face for live Biometrics HUD, Blink Counter, and Drowsiness Alert
+  const primaryFace = useMemo(() => {
+    if (!results) return null;
+    if (results.mode === 'faces') return results.items[0] ?? null;
+    if (results.mode === 'smart') return results.faces[0] ?? null;
+    return null;
+  }, [results]);
+
+  useEffect(() => {
+    if (!primaryFace || frozenUri) {
+      eyesClosedSinceRef.current = null;
+      setDrowsyAlert(false);
+      return;
+    }
+    const l = primaryFace.leftEyeOpenProbability;
+    const r = primaryFace.rightEyeOpenProbability;
+    if (l == null || r == null) return;
+    const avg = (l + r) / 2;
+
+    if (avg < 0.34) {
+      if (eyesWereOpenRef.current) {
+        setBlinkCount((c) => c + 1);
+        eyesWereOpenRef.current = false;
+      }
+      if (eyesClosedSinceRef.current == null) {
+        eyesClosedSinceRef.current = Date.now();
+      } else if (Date.now() - eyesClosedSinceRef.current >= 1300) {
+        setDrowsyAlert(true);
+      }
+    } else if (avg >= 0.48) {
+      eyesWereOpenRef.current = true;
+      eyesClosedSinceRef.current = null;
+      setDrowsyAlert(false);
+    }
+  }, [primaryFace, frozenUri]);
+
   const handleCopyAllText = useCallback(() => {
     if (detectedTexts.length === 0) return;
     const joined = detectedTexts.map((t) => t.text).join('\n');
@@ -365,12 +405,24 @@ const CameraScreen: React.FC = () => {
         fps={fps}
         mirror={!useBackCamera && !photoMirrored}
         showStats={showStats}
+        showFaceMesh={showFaceMesh}
         onTextPress={handleTextPress}
         onObjectPress={handleObjectPress}
       />
 
-      {/* Top-right quick tools: Torch + Copy All */}
+      {/* Top-right quick tools: Torch + Mesh + Copy All */}
       <View style={[styles.topRightTools, { top: insets.top + 10 }]}>
+        {(mode === 'faces' || mode === 'smart') && (
+          <TouchableOpacity
+            style={[styles.toolChip, showFaceMesh && styles.meshChipActive]}
+            onPress={() => setShowFaceMesh(!showFaceMesh)}
+          >
+            <Text style={[styles.toolChipText, showFaceMesh && styles.toolChipTextActive]}>
+              {showFaceMesh ? 'MESH ON' : 'MESH'}
+            </Text>
+          </TouchableOpacity>
+        )}
+
         {device.hasTorch && !frozenUri && (
           <TouchableOpacity
             style={[styles.toolChip, torchOn && styles.toolChipActive]}
@@ -384,10 +436,16 @@ const CameraScreen: React.FC = () => {
 
         {detectedTexts.length > 0 && (
           <TouchableOpacity style={styles.toolChip} onPress={handleCopyAllText}>
-            <Text style={styles.toolChipText}>COPY TEXT ({detectedTexts.length})</Text>
+            <Text style={styles.toolChipText}>COPY ({detectedTexts.length})</Text>
           </TouchableOpacity>
         )}
       </View>
+
+      {drowsyAlert && (
+        <View style={[styles.drowsyBanner, { top: insets.top + 52 }]}>
+          <Text style={styles.drowsyText}>⚠ DROWSY ALERT · EYES CLOSED</Text>
+        </View>
+      )}
 
       {frozenUri && (
         <View style={[styles.frozenBanner, { top: insets.top + 52 }]}>
@@ -410,6 +468,79 @@ const CameraScreen: React.FC = () => {
               </Text>
             </TouchableOpacity>
           )}
+        </View>
+      )}
+
+      {/* Live Face Biometrics HUD in Faces mode */}
+      {mode === 'faces' && primaryFace && (
+        <View style={styles.faceHud} pointerEvents="none">
+          <View style={styles.hudRow}>
+            <Text style={styles.hudPrimary}>
+              {primaryFace.estimatedGender ?? 'Face'}
+              {primaryFace.estimatedAge != null ? ` · ~${primaryFace.estimatedAge} yrs` : ''}
+              {primaryFace.genderConfidence != null
+                ? ` (${Math.round(primaryFace.genderConfidence * 100)}%)`
+                : ''}
+            </Text>
+            {primaryFace.faceShape && (
+              <Text style={styles.hudBadge}>Shape: {primaryFace.faceShape}</Text>
+            )}
+          </View>
+
+          <View style={styles.hudRow}>
+            <Text style={styles.hudMetric}>
+              Expr: <Text style={styles.hudVal}>{primaryFace.expression ?? 'Neutral'}</Text>
+            </Text>
+            <Text style={styles.hudMetric}>
+              Gaze:{' '}
+              <Text style={styles.hudCyan}>
+                {!useBackCamera && !photoMirrored && primaryFace.gazeDirection === 'Left'
+                  ? 'Right'
+                  : !useBackCamera && !photoMirrored && primaryFace.gazeDirection === 'Right'
+                    ? 'Left'
+                    : primaryFace.gazeDirection ?? '—'}
+              </Text>
+            </Text>
+            <Text style={styles.hudMetric}>
+              Blinks: <Text style={styles.hudVal}>{blinkCount}</Text>
+            </Text>
+          </View>
+
+          <View style={styles.hudRow}>
+            <Text style={styles.hudMetric}>
+              Eyes:{' '}
+              <Text style={styles.hudVal}>
+                L {primaryFace.leftEyeOpenProbability != null ? `${Math.round(primaryFace.leftEyeOpenProbability * 100)}%` : '—'} · R{' '}
+                {primaryFace.rightEyeOpenProbability != null ? `${Math.round(primaryFace.rightEyeOpenProbability * 100)}%` : '—'}
+              </Text>
+            </Text>
+            <Text style={styles.hudMetric}>
+              Mouth:{' '}
+              <Text style={styles.hudVal}>
+                {primaryFace.mouthOpenRatio != null ? `${Math.round(primaryFace.mouthOpenRatio * 100)}%` : '0%'}
+              </Text>
+            </Text>
+          </View>
+
+          <View style={styles.hudRow}>
+            {primaryFace.symmetryScore != null && (
+              <Text style={styles.hudMetric}>
+                Symmetry: <Text style={styles.hudGreen}>{primaryFace.symmetryScore}%</Text>
+              </Text>
+            )}
+            {primaryFace.attentionScore != null && (
+              <Text style={styles.hudMetric}>
+                Focus: <Text style={styles.hudGreen}>{primaryFace.attentionScore}%</Text>
+              </Text>
+            )}
+            <Text style={styles.hudMetric}>
+              3D:{' '}
+              <Text style={styles.hudVal}>
+                Y{Math.round(primaryFace.headEulerAngleY ?? 0)}° P{Math.round(primaryFace.headEulerAngleX ?? 0)}° R
+                {Math.round(primaryFace.headEulerAngleZ ?? 0)}°
+              </Text>
+            </Text>
+          </View>
         </View>
       )}
 
@@ -495,6 +626,70 @@ const styles = StyleSheet.create({
   toolChipActive: {
     backgroundColor: '#FFD700',
     borderColor: '#FFD700',
+  },
+  meshChipActive: {
+    backgroundColor: '#00F0FF',
+    borderColor: '#00F0FF',
+  },
+  drowsyBanner: {
+    position: 'absolute',
+    alignSelf: 'center',
+    backgroundColor: 'rgba(255, 45, 85, 0.92)',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 18,
+  },
+  drowsyText: {
+    color: '#FFF',
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+  },
+  faceHud: {
+    position: 'absolute',
+    bottom: 160,
+    left: 14,
+    right: 14,
+    backgroundColor: 'rgba(14, 16, 36, 0.80)',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(0, 240, 255, 0.35)',
+    gap: 5,
+  },
+  hudRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  hudPrimary: {
+    color: '#FF6B9D',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  hudBadge: {
+    color: '#FFD700',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  hudMetric: {
+    color: 'rgba(255,255,255,0.65)',
+    fontSize: 12,
+  },
+  hudVal: {
+    color: '#FFF',
+    fontWeight: '700',
+  },
+  hudCyan: {
+    color: '#00F0FF',
+    fontWeight: '800',
+  },
+  hudGreen: {
+    color: '#00FF88',
+    fontWeight: '800',
   },
   toolChipText: {
     color: '#FFF',
