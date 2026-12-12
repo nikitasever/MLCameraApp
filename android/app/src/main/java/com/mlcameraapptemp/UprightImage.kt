@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import androidx.exifinterface.media.ExifInterface
-import java.io.IOException
 import java.io.InputStream
 
 /** One EXIF coordinate system for detection, previews, 3D and privacy masks. */
@@ -18,8 +17,9 @@ internal object UprightImage {
         openStream().use {
             ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
         }
-    } catch (_: IOException) {
-        // Images without readable EXIF are treated consistently as untransformed.
+    } catch (_: Throwable) {
+        // Non-JPEG/malformed streams can throw RuntimeException or IOException in ExifInterface;
+        // treat unreadable EXIF consistently as untransformed.
         ExifInterface.ORIENTATION_NORMAL
     }
 
