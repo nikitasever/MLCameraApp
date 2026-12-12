@@ -655,7 +655,7 @@ class FaceMesh3DView(context: Context) : View(context) {
         val cosP = cos(pitchRad); val sinP = sin(pitchRad)
 
         val camDist = 3.5f
-        val focal = min(vw, vh) * 0.42f * zoom
+        val focal = min(vw, vh) * 0.78f * zoom
 
         val rx = FloatArray(count)
         val ry = FloatArray(count)

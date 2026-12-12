@@ -519,11 +519,12 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
             }
 
             val faceBox = floatArrayOf(minX, minY, maxX, maxY)
+            // BFM v3 already encodes true metric facial depth; do not apply MediaPipe's Z-boost scalar
             val mesh = tddfaEngine.reconstruct(
                 bitmap = bitmap,
                 faceBox = faceBox,
                 fullHead = fullHead,
-                depthScale = depthScale.toFloat(),
+                depthScale = 1.0f,
             )
 
             val res = Arguments.createMap()

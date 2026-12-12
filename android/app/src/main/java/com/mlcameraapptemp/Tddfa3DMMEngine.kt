@@ -220,7 +220,8 @@ class Tddfa3DMMEngine(private val context: Context) {
 
         // Normalize canonical Y-up (+Z forward, +X right) face coordinates around skull center
         // Canonical BFM: X in [-78k, +76k], Y in [-90k, +89k], Z in [+12k, +132k]
-        val clampedDepth = depthScale.coerceIn(0.75f, 1.50f)
+        // Keep true BFM metric facial Z (never scale Z by 1.45x like MediaPipe's shallow mesh)
+        val clampedDepth = depthScale.coerceIn(0.85f, 1.15f)
         val invScale = 1f / 106000f
         val centerZ = 38000f
         val faceVx = FloatArray(nv)
@@ -242,14 +243,13 @@ class Tddfa3DMMEngine(private val context: Context) {
         val faceSpanY = (maxImgY - minImgY).coerceAtLeast(32f)
         val faceMidX = (minImgX + maxImgX) * 0.5f
         val faceMidY = (minImgY + maxImgY) * 0.5f
-        val cropHalf = max(faceSpanX, faceSpanY) * 0.68f
+        val cropHalf = max(faceSpanX, faceSpanY) * 0.88f
         val cropLeft = faceMidX - cropHalf
         val cropTop = faceMidY - cropHalf
         val cropSize = (cropHalf * 2f).coerceAtLeast(32f)
 
-        // UV mapping: face occupies central [0.16..0.84] of 1024x1024 atlas, leaving clean radial border for hair/skull/neck
-        val uvMargin = 0.16f
-        val uvSpan = 1f - 2f * uvMargin // 0.68
+        // UV mapping: face occupies central radius ~0.27 inside [0..1]x[0..1],
+        // leaving smooth 220px polar annulus all around for cranium, hair, ears, and neck
         val faceVu = FloatArray(nv)
         val faceVv = FloatArray(nv)
         val faceVr = FloatArray(nv)
@@ -259,10 +259,21 @@ class Tddfa3DMMEngine(private val context: Context) {
         for (i in 0 until nv) {
             val px = imgX[i]
             val py = imgY[i]
-            faceVu[i] = (uvMargin + uvSpan * ((px - cropLeft) / cropSize)).coerceIn(0.02f, 0.98f)
-            faceVv[i] = (uvMargin + uvSpan * ((py - cropTop) / cropSize)).coerceIn(0.02f, 0.98f)
+            faceVu[i] = ((px - cropLeft) / cropSize).coerceIn(0.18f, 0.82f)
+            faceVv[i] = ((py - cropTop) / cropSize).coerceIn(0.18f, 0.82f)
             sampleBilinearRgb(pixBuf, imgW, imgH, px, py, faceVr, faceVg, faceVb, i)
         }
+
+        // Compute exact UV center of outerLoop for distortion-free radial UV continuity
+        var minU = 1f; var maxU = 0f; var minV = 1f; var maxV = 0f
+        for (vi in data.outerLoop) {
+            if (faceVu[vi] < minU) minU = faceVu[vi]
+            if (faceVu[vi] > maxU) maxU = faceVu[vi]
+            if (faceVv[vi] < minV) minV = faceVv[vi]
+            if (faceVv[vi] > maxV) maxV = faceVv[vi]
+        }
+        val uvCenterU = (minU + maxU) * 0.5f
+        val uvCenterV = (minV + maxV) * 0.5f
 
         // Estimate authentic skin, hair, and neck colors from the photo
         val topIdx = data.outerLoop[0]
@@ -275,29 +286,41 @@ class Tddfa3DMMEngine(private val context: Context) {
         val skinG = (faceVg[topIdx] + faceVg[leftCheekIdx] + faceVg[rightCheekIdx] + faceVg[noseBridgeIdx]) * 0.25f
         val skinB = (faceVb[topIdx] + faceVb[leftCheekIdx] + faceVb[rightCheekIdx] + faceVb[noseBridgeIdx]) * 0.25f
 
-        val hairSampleX = (imgX[topIdx] + (imgX[topIdx] - imgX[chinIdx]) * 0.24f).coerceIn(2f, imgW - 3f)
-        val hairSampleY = (imgY[topIdx] + (imgY[topIdx] - imgY[chinIdx]) * 0.24f).coerceIn(2f, imgH - 3f)
-        val hairRgb = samplePatchRgb(pixBuf, imgW, imgH, hairSampleX, hairSampleY, radius = 6)
+        val hairRgb = estimateHairRgb(
+            pixBuf = pixBuf,
+            w = imgW,
+            h = imgH,
+            topX = imgX[topIdx],
+            topY = imgY[topIdx],
+            chinX = imgX[chinIdx],
+            chinY = imgY[chinIdx],
+            faceWidthPx = faceSpanX,
+            skinR = skinR,
+            skinG = skinG,
+            skinB = skinB,
+        )
 
         val neckSampleX = (imgX[chinIdx] + (imgX[chinIdx] - imgX[topIdx]) * 0.14f).coerceIn(2f, imgW - 3f)
         val neckSampleY = (imgY[chinIdx] + (imgY[chinIdx] - imgY[topIdx]) * 0.14f).coerceIn(2f, imgH - 3f)
         val neckRgbRaw = samplePatchRgb(pixBuf, imgW, imgH, neckSampleX, neckSampleY, radius = 5)
-        // Blend sampled neck with slightly shaded skin so collars/clothing never pollute neck skin
-        val neckR = lerp(skinR * 0.88f, neckRgbRaw[0], 0.45f)
-        val neckG = lerp(skinG * 0.86f, neckRgbRaw[1], 0.45f)
-        val neckB = lerp(skinB * 0.85f, neckRgbRaw[2], 0.45f)
+        val neckR = lerp(skinR * 0.85f, neckRgbRaw[0], 0.45f)
+        val neckG = lerp(skinG * 0.83f, neckRgbRaw[1], 0.45f)
+        val neckB = lerp(skinB * 0.81f, neckRgbRaw[2], 0.45f)
 
-        // Bake 1024x1024 seamless HD UV texture atlas
+        // Bake 1024x1024 seamless HD UV texture atlas using exact boundary color continuity
         val texBitmap = bakeSeamlessTexture(
             source = bitmap,
             cropLeft = cropLeft,
             cropTop = cropTop,
             cropSize = cropSize,
-            uvMargin = uvMargin,
-            uvSpan = uvSpan,
+            uvCenterU = uvCenterU,
+            uvCenterV = uvCenterV,
             outerLoop = data.outerLoop,
             faceVu = faceVu,
             faceVv = faceVv,
+            faceVr = faceVr,
+            faceVg = faceVg,
+            faceVb = faceVb,
             skinRgb = floatArrayOf(skinR, skinG, skinB),
             hairRgb = hairRgb,
             neckRgb = floatArrayOf(neckR, neckG, neckB),
@@ -314,6 +337,8 @@ class Tddfa3DMMEngine(private val context: Context) {
                 faceVr = faceVr,
                 faceVg = faceVg,
                 faceVb = faceVb,
+                uvCenterU = uvCenterU,
+                uvCenterV = uvCenterV,
                 skinRgb = floatArrayOf(skinR, skinG, skinB),
                 hairRgb = hairRgb,
                 neckRgb = floatArrayOf(neckR, neckG, neckB),
@@ -492,23 +517,87 @@ class Tddfa3DMMEngine(private val context: Context) {
     }
 
     /**
+     * Multi-point hair probe above the forehead hairline that filters out bare forehead skin
+     * and bright neutral walls/ceilings so the cranium gets authentic hair tone.
+     */
+    private fun estimateHairRgb(
+        pixBuf: IntArray,
+        w: Int,
+        h: Int,
+        topX: Float,
+        topY: Float,
+        chinX: Float,
+        chinY: Float,
+        faceWidthPx: Float,
+        skinR: Float,
+        skinG: Float,
+        skinB: Float,
+    ): FloatArray {
+        val upX = topX - chinX
+        val upY = topY - chinY
+        val candidates = ArrayList<FloatArray>(8)
+        val fracUp = floatArrayOf(0.28f, 0.36f, 0.46f)
+        val offsetLat = floatArrayOf(-0.22f, 0f, 0.22f)
+
+        for (fu in fracUp) {
+            for (lat in offsetLat) {
+                val sx = topX + upX * fu + lat * faceWidthPx
+                val sy = topY + upY * fu
+                if (sx < 4f || sx > w - 5f || sy < 4f || sy > h - 5f) continue
+                val rgb = samplePatchRgb(pixBuf, w, h, sx, sy, radius = 5)
+                val r = rgb[0]; val g = rgb[1]; val b = rgb[2]
+                val lum = 0.299f * r + 0.587f * g + 0.114f * b
+                val maxC = max(r, max(g, b))
+                val minC = min(r, min(g, b))
+                val sat = maxC - minC
+                val skinDist = sqrt((r - skinR) * (r - skinR) + (g - skinG) * (g - skinG) + (b - skinB) * (b - skinB))
+                // Reject bright walls/ceilings and bare forehead skin
+                if (lum > 0.78f && sat < 0.14f) continue
+                if (skinDist < 0.12f && lum > 0.35f) continue
+                candidates.add(rgb)
+            }
+        }
+
+        if (candidates.isEmpty()) {
+            // Natural dark brown fallback matched gently to skin warmth (never peach)
+            return floatArrayOf(
+                (skinR * 0.28f).coerceIn(0.08f, 0.22f),
+                (skinG * 0.24f).coerceIn(0.06f, 0.17f),
+                (skinB * 0.20f).coerceIn(0.05f, 0.14f),
+            )
+        }
+
+        candidates.sortBy { 0.299f * it[0] + 0.587f * it[1] + 0.114f * it[2] }
+        val take = max(1, (candidates.size + 1) / 2)
+        var sr = 0f; var sg = 0f; var sb = 0f
+        for (i in 0 until take) {
+            sr += candidates[i][0]
+            sg += candidates[i][1]
+            sb += candidates[i][2]
+        }
+        return floatArrayOf(sr / take, sg / take, sb / take)
+    }
+
+    /**
      * Bake a 1024x1024 seamless HD UV Texture Atlas:
-     * - Background: smooth anatomical Hair (top/sides) + Ear/Temple skin + Neck skin gradient
-     *   with subtle organic hair-strand grain so the back of the head & neck never look flat.
-     * - Center: razor-sharp original photo clipped cleanly inside the 579-vertex projected face oval
-     *   so ZERO room-background ever bleeds onto the sides of the head.
-     * - Bottom-left corner swatch: dark inner mouth cavity color for the closed mouth cap.
+     * - Builds a 360-bin polar boundary color & radius table directly from the BFM outerLoop pixels
+     *   so the jawline/beard/temples/forehead continue across the seam with ZERO visible step line.
+     * - Blends smoothly outward into sculpted hair strands (cranium/crown/occiput), warm ear skin,
+     *   and shaded neck skin.
      */
     private fun bakeSeamlessTexture(
         source: Bitmap,
         cropLeft: Float,
         cropTop: Float,
         cropSize: Float,
-        uvMargin: Float,
-        uvSpan: Float,
+        uvCenterU: Float,
+        uvCenterV: Float,
         outerLoop: IntArray,
         faceVu: FloatArray,
         faceVv: FloatArray,
+        faceVr: FloatArray,
+        faceVg: FloatArray,
+        faceVb: FloatArray,
         skinRgb: FloatArray,
         hairRgb: FloatArray,
         neckRgb: FloatArray,
@@ -517,43 +606,135 @@ class Tddfa3DMMEngine(private val context: Context) {
         val tex = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
         val pixels = IntArray(sz * sz)
 
-        val hr = hairRgb[0]; val hg = hairRgb[1]; val hb = hairRgb[2]
-        val sr = skinRgb[0]; val sg = skinRgb[1]; val sb = skinRgb[2]
-        val nr = neckRgb[0]; val ng = neckRgb[1]; val nb = neckRgb[2]
+        // 1. Build 360-bin polar table of exact outerLoop UV radius & real photo boundary RGB
+        val bins = 360
+        val binR = FloatArray(bins)
+        val binCr = FloatArray(bins)
+        val binCg = FloatArray(bins)
+        val binCb = FloatArray(bins)
+        val binCnt = IntArray(bins)
 
-        // 1. Fill seamless anatomical background (hair crown/occiput, temples/ears, neck)
+        for (vi in outerLoop) {
+            val du = faceVu[vi] - uvCenterU
+            val dv = faceVv[vi] - uvCenterV
+            val d = sqrt(du * du + dv * dv)
+            var ang = atan2(dv, du) // [-pi, pi]
+            if (ang < 0f) ang += (2.0 * PI).toFloat()
+            val b = ((ang / (2.0 * PI).toFloat()) * bins).toInt().coerceIn(0, bins - 1)
+            binR[b] += d
+            binCr[b] += faceVr[vi]
+            binCg[b] += faceVg[vi]
+            binCb[b] += faceVb[vi]
+            binCnt[b]++
+        }
+        // Fill empty bins by nearest populated bin then smooth angularly (window +/-5 deg)
+        val seamDist = FloatArray(bins)
+        val seamCr = FloatArray(bins)
+        val seamCg = FloatArray(bins)
+        val seamCb = FloatArray(bins)
+        for (b in 0 until bins) {
+            if (binCnt[b] > 0) {
+                seamDist[b] = binR[b] / binCnt[b]
+                seamCr[b] = binCr[b] / binCnt[b]
+                seamCg[b] = binCg[b] / binCnt[b]
+                seamCb[b] = binCb[b] / binCnt[b]
+            } else {
+                var off = 1
+                while (off < bins) {
+                    val b1 = (b + off) % bins
+                    val b2 = (b - off + bins) % bins
+                    if (binCnt[b1] > 0) {
+                        seamDist[b] = binR[b1] / binCnt[b1]
+                        seamCr[b] = binCr[b1] / binCnt[b1]
+                        seamCg[b] = binCg[b1] / binCnt[b1]
+                        seamCb[b] = binCb[b1] / binCnt[b1]
+                        break
+                    }
+                    if (binCnt[b2] > 0) {
+                        seamDist[b] = binR[b2] / binCnt[b2]
+                        seamCr[b] = binCr[b2] / binCnt[b2]
+                        seamCg[b] = binCg[b2] / binCnt[b2]
+                        seamCb[b] = binCb[b2] / binCnt[b2]
+                        break
+                    }
+                    off++
+                }
+            }
+        }
+        // Circular box smooth (+-6 bins) for silky boundary color continuity
+        val smDist = FloatArray(bins)
+        val smR = FloatArray(bins)
+        val smG = FloatArray(bins)
+        val smB = FloatArray(bins)
+        for (b in 0 until bins) {
+            var sd = 0f; var sr = 0f; var sg = 0f; var sb = 0f
+            for (k in -6..6) {
+                val idx = (b + k + bins) % bins
+                sd += seamDist[idx]; sr += seamCr[idx]; sg += seamCg[idx]; sb += seamCb[idx]
+            }
+            val inv13 = 1f / 13f
+            smDist[b] = sd * inv13; smR[b] = sr * inv13; smG[b] = sg * inv13; smB[b] = sb * inv13
+        }
+
+        val hr = hairRgb[0]; val hg = hairRgb[1]; val hb = hairRgb[2]
+        val skinR = skinRgb[0]; val skinG = skinRgb[1]; val skinB = skinRgb[2]
+        val nr = neckRgb[0]; val ng = neckRgb[1]; val nb = neckRgb[2]
+        val twoPi = (2.0 * PI).toFloat()
+
+        // 2. Fill radial polar atlas outside face seam: exact boundary RGB -> hair / ears / neck
         for (py in 0 until sz) {
             val v = py.toFloat() / (sz - 1)
-            val dy = v - 0.50f
+            val dv = v - uvCenterV
             for (px in 0 until sz) {
                 val u = px.toFloat() / (sz - 1)
-                val dx = u - 0.50f
-                val dist = sqrt(dx * dx + dy * dy)
-                val angle = atan2(dy, dx) // -pi/2 = top (forehead/hair), +pi/2 = bottom (neck)
+                val du = u - uvCenterU
+                val dist = sqrt(du * du + dv * dv)
+                var ang = atan2(dv, du) // -pi/2 = top forehead, +pi/2 = bottom chin
+                val angPos = if (ang < 0f) ang + twoPi else ang
+                val bf = (angPos / twoPi) * bins
+                val b0 = bf.toInt() % bins
+                val b1 = (b0 + 1) % bins
+                val frac = bf - floor(bf)
 
-                // Hair weight: strong across top & upper sides, smooth fade into ear/neck below
-                val topFactor = ((-sin(angle) + 0.25f) / 1.25f).coerceIn(0f, 1f)
-                val outerHair = ((dist - 0.28f) / 0.16f).coerceIn(0f, 1f)
-                val hairW = (topFactor.pow(0.75f) * (0.35f + 0.65f * outerHair)).coerceIn(0f, 1f)
+                val sDist = lerp(smDist[b0], smDist[b1], frac)
+                val bCr = lerp(smR[b0], smR[b1], frac)
+                val bCg = lerp(smG[b0], smG[b1], frac)
+                val bCb = lerp(smB[b0], smB[b1], frac)
 
-                // Neck weight at bottom sector
-                val botFactor = ((sin(angle) - 0.15f) / 0.85f).coerceIn(0f, 1f)
-                val neckW = (botFactor * (1f - hairW)).coerceIn(0f, 1f)
+                val t = ((dist - sDist) / (0.482f - sDist).coerceAtLeast(0.05f)).coerceIn(0f, 1f)
 
-                var r = lerp(lerp(sr, nr, neckW), hr, hairW)
-                var g = lerp(lerp(sg, ng, neckW), hg, hairW)
-                var b = lerp(lerp(sb, nb, neckW), hb, hairW)
+                // sin(ang) = -1 at top (forehead), 0 at ears, +1 at bottom (chin)
+                val upCos = -sin(ang) // +1 top, 0 ear, -1 chin
+                val topFactor = smoothstep(-0.15f, 0.35f, upCos)
+                val earSideFactor = smoothstep(0.20f, 0.34f, t) // preserve temple/ear skin right behind cheeks
+                val hairFadeIn = smoothstep(0.02f, 0.14f, t) * (topFactor + (1f - topFactor) * earSideFactor)
+                val hairFadeOut = 1f - smoothstep(0.64f, 0.86f, t) // nape transitions cleanly into neck skin
+                val hairW = (smoothstep(-0.35f, 0.15f, upCos) * hairFadeIn * hairFadeOut).coerceIn(0f, 1f)
 
-                // Subtle organic hair-strand & shading variation on scalp/occiput
-                if (hairW > 0.15f) {
-                    val strand = sin(angle * 48f + dist * 22f) * 0.032f +
-                        sin(angle * 113f - dist * 14f) * 0.018f
-                    val shade = 1f - (dist - 0.30f).coerceIn(0f, 0.40f) * 0.35f + strand * hairW
-                    r *= shade; g *= shade; b *= shade
-                } else if (neckW > 0.2f) {
-                    // Subtle submental shadow below chin
-                    val shade = 1f - ((dist - 0.32f).coerceIn(0f, 0.35f) * 0.28f)
-                    r *= shade; g *= shade; b *= shade
+                // Neck blend on throat & lower nape
+                val lowerNeck = (1f - smoothstep(-0.35f, 0.15f, upCos)) * smoothstep(0.14f, 0.65f, t)
+                val napeNeck = smoothstep(0.68f, 0.90f, t)
+                val neckW = max(lowerNeck, napeNeck).coerceIn(0f, 1f)
+
+                // Smoothly blend exact local boundary photo pixel -> warm ear skin / shaded neck -> hair
+                val edgeSkinW = smoothstep(0.04f, 0.38f, t)
+                val localSkinR = lerp(bCr, lerp(skinR, nr, neckW), edgeSkinW)
+                val localSkinG = lerp(bCg, lerp(skinG, ng, neckW), edgeSkinW)
+                val localSkinB = lerp(bCb, lerp(skinB, nb, neckW), edgeSkinW)
+
+                var r = lerp(localSkinR, hr, hairW)
+                var g = lerp(localSkinG, hg, hairW)
+                var b = lerp(localSkinB, hb, hairW)
+
+                if (hairW > 0.12f) {
+                    val strand = sin(ang * 58f + t * 22f) * 0.036f +
+                        sin(ang * 131f - t * 14f) * 0.020f
+                    val crownShade = 1f - sin(t * PI.toFloat() * 0.85f) * 0.14f + strand * hairW
+                    r *= crownShade; g *= crownShade; b *= crownShade
+                } else if (lowerNeck > 0.08f) {
+                    // Subtle submental shadow tucked directly under chin/jawline
+                    val jawShadow = 1f - 0.18f * exp(-((t - 0.24f) * 4.5f).let { it * it }) * (1f - smoothstep(0f, 0.6f, upCos + 1f))
+                    r *= jawShadow; g *= jawShadow; b *= jawShadow
                 }
 
                 pixels[py * sz + px] = Color.rgb(
@@ -567,7 +748,7 @@ class Tddfa3DMMEngine(private val context: Context) {
 
         val canvas = Canvas(tex)
 
-        // 2. Build outerLoop polygon in texture pixel coordinates
+        // 3. Build outerLoop polygon in texture pixel coordinates
         val facePath = Path()
         for (k in outerLoop.indices) {
             val vi = outerLoop[k]
@@ -577,40 +758,34 @@ class Tddfa3DMMEngine(private val context: Context) {
         }
         facePath.close()
 
-        // 3. Draw high-res cropped photo cleanly inside the face oval (+ soft 3px margin to prevent edge seams)
-        val dstLeft = uvMargin * sz
-        val dstTop = uvMargin * sz
-        val dstSize = uvSpan * sz
+        // 4. Draw sharp high-res camera photo cleanly inside outerLoop (+ narrow anti-aliased feather)
         val drawMat = Matrix().apply {
             postTranslate(-cropLeft, -cropTop)
-            val s = dstSize / cropSize
+            val s = (sz - 1).toFloat() / cropSize
             postScale(s, s)
-            postTranslate(dstLeft, dstTop)
         }
 
-        // First draw a soft slightly-expanded feathered face pass (~6px) so the border blends seamlessly
-        val cx = sz * 0.5f
-        val cy = sz * 0.5f
+        val cx = uvCenterU * sz
+        val cy = uvCenterV * sz
         val expandedPath = Path(facePath)
-        val expMat = Matrix().apply { setScale(1.022f, 1.022f, cx, cy) }
+        val expMat = Matrix().apply { setScale(1.012f, 1.012f, cx, cy) }
         expandedPath.transform(expMat)
 
         canvas.save()
         canvas.clipPath(expandedPath)
         val softPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            alpha = 165
+            alpha = 180
         }
         canvas.drawBitmap(source, drawMat, softPaint)
         canvas.restore()
 
-        // Then draw the crisp 100%-opacity razor-sharp photo inside the exact face oval
         canvas.save()
         canvas.clipPath(facePath)
         val crispPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         canvas.drawBitmap(source, drawMat, crispPaint)
         canvas.restore()
 
-        // 4. Paint dark inner mouth cavity swatch in bottom-left corner (u in [0..0.05], v in [0.95..1.0])
+        // 5. Paint dark inner mouth cavity swatch in bottom-left corner (completely isolated outside disk r=0.482)
         val mouthSwatchPaint = Paint().apply {
             color = Color.rgb(42, 18, 22)
             style = Paint.Style.FILL
@@ -620,12 +795,22 @@ class Tddfa3DMMEngine(private val context: Context) {
         return tex
     }
 
+    private fun catmull(p0: Float, p1: Float, p2: Float, p3: Float, u: Float): Float {
+        val u2 = u * u
+        val u3 = u2 * u
+        return 0.5f * (
+            2f * p1 +
+                (-p0 + p2) * u +
+                (2f * p0 - 5f * p1 + 4f * p2 - p3) * u2 +
+                (-p0 + 3f * p1 - 3f * p2 + p3) * u3
+            )
+    }
+
     /**
      * Seamlessly stitch a watertight single-sheet anatomical cranium + sculpted ears + continuous neck
      * directly onto the 579-vertex BFM outer perimeter (`outerLoop`) + cap the 78-vertex `mouthLoop`.
-     *
-     * Coordinate system: standard right-handed Y-up, +Z forward, +X right.
-     * Winding: strictly outward CCW (zero holes, zero self-intersections, zero T-junctions).
+     * Uses C1-smooth 4-segment Catmull-Rom sweeps through anatomical crown, mastoid, occiput,
+     * submental jawline hollow, and cylindrical neck.
      */
     private fun stitchWatertightFullHead(
         data: BfmModelData,
@@ -637,6 +822,8 @@ class Tddfa3DMMEngine(private val context: Context) {
         faceVr: FloatArray,
         faceVg: FloatArray,
         faceVb: FloatArray,
+        uvCenterU: Float,
+        uvCenterV: Float,
         skinRgb: FloatArray,
         hairRgb: FloatArray,
         neckRgb: FloatArray,
@@ -653,24 +840,18 @@ class Tddfa3DMMEngine(private val context: Context) {
         var topY = Float.NEGATIVE_INFINITY
         var botY = Float.POSITIVE_INFINITY
         var maxAbsX = 0.001f
-        var midZ = 0f
         for (vi in outer) {
             if (faceVy[vi] > topY) topY = faceVy[vi]
             if (faceVy[vi] < botY) botY = faceVy[vi]
             val ax = abs(faceVx[vi])
             if (ax > maxAbsX) maxAbsX = ax
-            midZ += faceVz[vi]
         }
-        midZ /= oLen
         val faceHalfH = ((topY - botY) * 0.5f).coerceAtLeast(0.5f)
         val headW = maxAbsX.coerceAtLeast(0.55f)
 
-        // Ring topology:
-        // - Mouth cap: 1 recessed interior vertex (nv)
-        // - 18 rings of M=145 vertices each sweeping from outerLoop -> crown/ears/occiput -> neck -> neck base
-        // - 1 closed neck base pole vertex at bottom center
+        // Ring topology: 22 rings x 145 vertices for smooth rounded skull dome & neck
         val ringM = 145
-        val numRings = 18
+        val numRings = 22
         val mouthCenterIdx = nv
         val ringBaseIdx = nv + 1
         val poleIdx = ringBaseIdx + numRings * ringM
@@ -708,144 +889,147 @@ class Tddfa3DMMEngine(private val context: Context) {
         vv[mouthCenterIdx] = 0.975f
         vr[mouthCenterIdx] = 0.16f; vg[mouthCenterIdx] = 0.07f; vb[mouthCenterIdx] = 0.09f
 
-        // Compute smooth anchor positions & UV directions for each of the M=145 ring columns
+        // Anchor columns from 579-vertex outerLoop
         val segStart = IntArray(ringM) { j -> (j * oLen) / ringM }
         val anchorX = FloatArray(ringM)
         val anchorY = FloatArray(ringM)
         val anchorZ = FloatArray(ringM)
-        val anchorU = FloatArray(ringM)
-        val anchorV = FloatArray(ringM)
-        val anchorTheta = FloatArray(ringM) // 0 = top forehead, +/-PI/2 = ears, +/-PI = under-chin
+        val anchorR = FloatArray(ringM)
+        val anchorG = FloatArray(ringM)
+        val anchorB = FloatArray(ringM)
+        val anchorUvAng = FloatArray(ringM)
+        val anchorUvDist = FloatArray(ringM)
+        val anchorTheta = FloatArray(ringM)
 
         for (j in 0 until ringM) {
             val kCenter = segStart[j]
-            // Average 3 adjacent outerLoop vertices for silky-smooth seam tangent
             val vPrev = outer[(kCenter - 1 + oLen) % oLen]
             val vCur = outer[kCenter]
             val vNext = outer[(kCenter + 1) % oLen]
             anchorX[j] = (faceVx[vPrev] + 2f * faceVx[vCur] + faceVx[vNext]) * 0.25f
             anchorY[j] = (faceVy[vPrev] + 2f * faceVy[vCur] + faceVy[vNext]) * 0.25f
             anchorZ[j] = (faceVz[vPrev] + 2f * faceVz[vCur] + faceVz[vNext]) * 0.25f
-            anchorU[j] = faceVu[vCur]
-            anchorV[j] = faceVv[vCur]
+            anchorR[j] = (faceVr[vPrev] + 2f * faceVr[vCur] + faceVr[vNext]) * 0.25f
+            anchorG[j] = (faceVg[vPrev] + 2f * faceVg[vCur] + faceVg[vNext]) * 0.25f
+            anchorB[j] = (faceVb[vPrev] + 2f * faceVb[vCur] + faceVb[vNext]) * 0.25f
 
-            // Canonical angle theta: 0 at top forehead (+Y), -PI/2 at left ear (-X), +PI/2 at right ear (+X), +-PI at chin (-Y)
+            val du = faceVu[vCur] - uvCenterU
+            val dv = faceVv[vCur] - uvCenterV
+            anchorUvAng[j] = atan2(dv, du)
+            anchorUvDist[j] = sqrt(du * du + dv * dv)
+
             anchorTheta[j] = atan2(anchorX[j] / headW, (anchorY[j] - (topY + botY) * 0.5f) / faceHalfH)
         }
 
-        // Anatomical landmark heights & depths (in canonical normalized units)
-        val crownY = topY + faceHalfH * 0.34f       // top of skull above BFM forehead
-        val occiputZ = -headW * 1.48f               // rounded back of skull
-        val occiputY = (topY + botY) * 0.5f + faceHalfH * 0.14f
-        val neckCenterZ = -headW * 0.42f            // cervical spine axis Z
-        val neckRx = headW * 0.56f                  // neck horizontal half-width
-        val neckRz = headW * 0.52f                  // neck front-back half-depth
-        val neckTopY = botY - faceHalfH * 0.04f     // throat / nape level
-        val neckBaseY = botY - faceHalfH * 0.58f    // collarbone base level
+        // True human cranial & cervical landmarks
+        val crownY = topY + faceHalfH * 0.36f         // rounded skull top above BFM forehead
+        val occiputZ = -headW * 1.60f                 // rounded posterior cranium
+        val neckCenterZ = -headW * 0.46f              // cervical spine center Z
+        val neckRx = headW * 0.54f
+        val neckRz = headW * 0.50f
+        val napeY = botY + faceHalfH * 0.02f
+        val neckBaseY = botY - faceHalfH * 0.60f
 
-        // 2. Generate the 18 watertight single-sheet rings (t in (0..1))
-        for (r in 1..numRings) {
-            // Non-uniform spacing: finer near the face seam & ears, even over crown/occiput/neck
-            val t = r.toFloat() / (numRings + 1).toFloat() // 0.052 .. 0.947
-            val rowOff = ringBaseIdx + (r - 1) * ringM
+        // 5 Catmull-Rom control knots per column (duplicated at ends for 4 smooth segments)
+        val kx = FloatArray(7)
+        val ky = FloatArray(7)
+        val kz = FloatArray(7)
 
-            for (j in 0 until ringM) {
-                val th = anchorTheta[j]
-                val ax = anchorX[j]
-                val ay = anchorY[j]
-                val az = anchorZ[j]
+        for (j in 0 until ringM) {
+            val th = anchorTheta[j]
+            val ax = anchorX[j]; val ay = anchorY[j]; val az = anchorZ[j]
+            val sinTh = sin(th)
+            val cosTh = cos(th)
+            val upperW = smoothstep(-0.72f, 0.08f, cosTh)
+            val posCos = max(0f, cosTh)
+            val uvAng = anchorUvAng[j]
+            val uvDist0 = anchorUvDist[j]
+            val uvCos = cos(uvAng)
+            val uvSin = sin(uvAng)
 
-                val sinTh = sin(th)
-                val cosTh = cos(th) // +1 forehead, 0 ears, -1 chin
-                val upperW = ((cosTh + 0.35f) / 1.35f).coerceIn(0f, 1f)
-                val lowerW = 1f - upperW
+            // K0: exact BFM outerLoop seam
+            kx[0] = ax; ky[0] = ay; kz[0] = az
+            kx[1] = ax; ky[1] = ay; kz[1] = az
 
-                // --- Target path as t sweeps 0 -> 1 ---
-                // Phase A (t in 0..0.68): Cranium sweep (upper) & Submental-to-Throat sweep (lower)
-                // Phase B (t in 0.68..1.0): Continuous cylindrical Neck descending to collarbone base
-                val skullT = (t / 0.68f).coerceIn(0f, 1f)
-                val neckT = ((t - 0.62f) / 0.38f).coerceIn(0f, 1f)
-                val neckBlend = smoothstep(0.56f, 0.78f, t)
+            // K1: Crown dome (upper) / mastoid (ears) / tucked under-chin (jaw & chin)
+            val k1UpX = lerp(ax, sinTh * headW * 1.06f, 0.65f)
+            val k1UpY = lerp(ay + 0.08f, crownY, posCos.pow(0.68f))
+            val k1UpZ = lerp(az - 0.30f, -0.26f, 0.55f + 0.25f * posCos)
+            val k1LoX = ax * 0.78f
+            val k1LoY = ay - 0.03f
+            val k1LoZ = lerp(az, neckCenterZ + neckRz * 0.90f, 0.58f)
+            kx[2] = lerp(k1LoX, k1UpX, upperW)
+            ky[2] = lerp(k1LoY, k1UpY, upperW)
+            kz[2] = lerp(k1LoZ, k1UpZ, upperW)
 
-                // Spherical-ellipsoidal cranium trajectory for upper/side face perimeter:
-                // phi sweeps from front border (0) over crown/temples (PI/2) down occiput to nape (PI)
-                val phi = skullT * (PI.toFloat() * 0.96f)
-                val sinPhi = sin(phi)
-                val cosPhi = cos(phi)
+            // K2: Rounded Occiput / Mastoid / Hyoid Throat
+            val k2UpX = sinTh * headW * 0.84f
+            val k2UpY = lerp(ay - 0.14f, 0.22f, posCos.pow(0.55f))
+            val k2UpZ = lerp(-0.78f, occiputZ, posCos.pow(0.55f))
+            val k2LoX = sinTh * neckRx * 1.04f
+            val k2LoY = napeY + 0.02f
+            val k2LoZ = neckCenterZ - cosTh * neckRz * 1.02f
+            kx[3] = lerp(k2LoX, k2UpX, upperW)
+            ky[3] = lerp(k2LoY, k2UpY, upperW)
+            kz[3] = lerp(k2LoZ, k2UpZ, upperW)
 
-                // Skull ellipsoid point corresponding to column angle th at meridian phi
-                val sideWidthScale = 1.0f + 0.11f * sin(phi * 1.1f).coerceAtLeast(0f) // parietal fullness
-                val skullX = sinTh * headW * sideWidthScale * (0.28f + 0.72f * sin(0.32f + phi * 0.78f).coerceAtLeast(0.25f))
-                val skullY = occiputY + (crownY - occiputY) * (cosTh * cosPhi * 0.45f + sinPhi * cosTh.coerceAtLeast(0f) * 0.72f - (1f - cosPhi) * 0.38f)
-                val skullZ = midZ * 0.25f + (occiputZ - midZ * 0.25f) * (1f - cosPhi) * 0.56f +
-                    az * cosPhi.coerceAtLeast(0f) * 0.45f
+            // K3: Upper neck collar
+            kx[4] = sinTh * neckRx
+            ky[4] = lerp(napeY - 0.14f, napeY + 0.06f, upperW)
+            kz[4] = neckCenterZ - cosTh * neckRz
 
-                // Refined smooth blend from exact face border (t=0) into sculpted cranium (t=0..0.68):
-                // Upper forehead & crown curve gracefully up & back
-                val domeLift = sin(skullT * PI.toFloat()).coerceAtLeast(0f).pow(0.85f) * faceHalfH * 0.36f * cosTh.coerceAtLeast(0f).pow(0.7f)
-                val occiputSweepZ = lerp(az, occiputZ * (0.72f + 0.28f * upperW) + neckCenterZ * lowerW, smoothstep(0f, 1f, skullT))
-                val occiputDropY = lerp(ay, neckTopY - faceHalfH * 0.08f * lowerW, smoothstep(0.18f, 1f, skullT).pow(1.15f)) + domeLift
+            // K4: Collarbone neck base (duplicated for C1 endpoint clamp)
+            kx[5] = sinTh * neckRx * 1.15f
+            ky[5] = neckBaseY
+            kz[5] = neckCenterZ - cosTh * neckRz * 1.12f
+            kx[6] = kx[5]; ky[6] = ky[5]; kz[6] = kz[5]
 
-                // Width tapers smoothly from headW at mid-skull into neck width at nape/throat
-                val midSkullExpand = 1f + 0.08f * sin(skullT * PI.toFloat()) * (1f - abs(cosTh))
-                val craniumX = lerp(ax * midSkullExpand, sinTh * neckRx * 1.08f, smoothstep(0.38f, 1f, skullT))
-                var px = lerp(craniumX, skullX, 0.15f * upperW * sin(skullT * PI.toFloat()))
-                var py = lerp(occiputDropY, skullY, 0.12f * upperW * sin(skullT * PI.toFloat()))
-                var pz = occiputSweepZ
+            // Sculpted auricles (ears) positioned directly behind jawline (|th| ~ 1.62 rad)
+            val earAngDist = abs(abs(th) - 1.62f)
+            val earEnvSide = if (earAngDist < 0.28f) exp(-((earAngDist / 0.28f).let { it * it * 2.8f })) else 0f
+            val sideSign = if (sinTh >= 0f) 1f else -1f
 
-                // Sculpted anatomical left & right ears along the ear angular sector (|th| near PI/2, skullT near 0.22)
-                val earAngDist = abs(abs(th) - (PI.toFloat() * 0.52f))
-                val earRingDist = abs(skullT - 0.22f)
-                if (earAngDist < 0.30f && earRingDist < 0.16f) {
-                    val uEar = earAngDist / 0.30f
-                    val vEar = earRingDist / 0.16f
-                    val earEnv = exp(-(uEar * uEar * 2.8f + vEar * vEar * 3.4f))
-                    // Outer helix ridge + soft lower ear lobe
-                    val sideSign = if (sinTh >= 0f) 1f else -1f
-                    val helixWave = 0.72f + 0.28f * cos((vEar - 0.35f) * PI.toFloat())
-                    px += sideSign * headW * 0.155f * earEnv * helixWave
-                    pz -= headW * 0.055f * earEnv
-                    py += faceHalfH * 0.03f * earEnv * (1f - uEar)
+            for (r in 1..numRings) {
+                val t = r.toFloat() / (numRings + 1).toFloat() // 0.043 .. 0.957
+                val s = t * 4f
+                val seg = s.toInt().coerceIn(0, 3)
+                val u = s - seg
+
+                var px = catmull(kx[seg], kx[seg + 1], kx[seg + 2], kx[seg + 3], u)
+                var py = catmull(ky[seg], ky[seg + 1], ky[seg + 2], ky[seg + 3], u)
+                var pz = catmull(kz[seg], kz[seg + 1], kz[seg + 2], kz[seg + 3], u)
+
+                if (earEnvSide > 0.02f && abs(t - 0.16f) < 0.11f) {
+                    val vEar = (t - 0.16f) / 0.11f
+                    val earEnv = earEnvSide * exp(-(vEar * vEar * 3.0f))
+                    val helix = 0.75f + 0.25f * cos((vEar - 0.30f) * PI.toFloat())
+                    px += sideSign * headW * 0.135f * earEnv * helix
+                    pz -= headW * 0.035f * earEnv
+                    py += faceHalfH * 0.025f * earEnv
                 }
 
-                // Continuous cylindrical neck + gentle sternocleidomastoid flare toward collarbone base
-                val collarFlare = 1f + 0.14f * neckT * neckT
-                // Map th=0 (forehead->occiput->nape) to BACK of neck (-Z), th=+-PI (chin->throat) to FRONT of neck (+Z)!
-                val neckRingX = sinTh * neckRx * collarFlare
-                val neckRingZ = neckCenterZ - cosTh * neckRz * collarFlare
-                val neckRingY = lerp(neckTopY, neckBaseY, neckT)
-
-                px = lerp(px, neckRingX, neckBlend)
-                py = lerp(py, neckRingY, neckBlend)
-                pz = lerp(pz, neckRingZ, neckBlend)
-
-                val vi = rowOff + j
+                val vi = ringBaseIdx + (r - 1) * ringM + j
                 vx[vi] = px
                 vy[vi] = py
                 vz[vi] = pz
 
-                // Continuous radial UV stepping outward from exact face border UV into seamless atlas margin
-                val du = anchorU[j] - 0.5f
-                val dv = anchorV[j] - 0.5f
-                val dLen = sqrt(du * du + dv * dv).coerceAtLeast(1e-4f)
-                val stepOut = 0.015f + 0.145f * t
-                var uCoord = (anchorU[j] + (du / dLen) * stepOut).coerceIn(0.06f, 0.98f)
-                var vCoord = (anchorV[j] + (dv / dLen) * stepOut).coerceIn(0.02f, 0.93f)
-                // Keep well clear of the bottom-left inner mouth swatch (u < 0.07, v > 0.93)
-                if (uCoord < 0.08f && vCoord > 0.92f) uCoord = 0.10f
-                vu[vi] = uCoord
-                vv[vi] = vCoord
+                // Matching radial polar UV coordinate (guaranteed 100% aligned with bakeSeamlessTexture!)
+                val rUv = lerp(uvDist0, 0.475f, t)
+                vu[vi] = (uvCenterU + uvCos * rUv).coerceIn(0.02f, 0.98f)
+                vv[vi] = (uvCenterV + uvSin * rUv).coerceIn(0.02f, 0.98f)
 
-                // Smooth photo-matched vertex RGB fallback (for non-textured OBJ viewers & wireframe/depth modes)
-                val hairMask = (upperW.pow(0.75f) * smoothstep(0.04f, 0.28f, t) * (1f - neckBlend * 0.85f)).coerceIn(0f, 1f)
-                val skinToNeck = smoothstep(0.30f, 0.85f, t)
-                val baseR = lerp(skinRgb[0], neckRgb[0], skinToNeck)
-                val baseG = lerp(skinRgb[1], neckRgb[1], skinToNeck)
-                val baseB = lerp(skinRgb[2], neckRgb[2], skinToNeck)
-                val shade = 1f - 0.16f * sin(t * PI.toFloat() * 0.7f)
-                vr[vi] = (lerp(baseR, hairRgb[0], hairMask) * shade).coerceIn(0f, 1f)
-                vg[vi] = (lerp(baseG, hairRgb[1], hairMask) * shade).coerceIn(0f, 1f)
-                vb[vi] = (lerp(baseB, hairRgb[2], hairMask) * shade).coerceIn(0f, 1f)
+                // Matched fallback vertex colors for non-textured OBJ viewers
+                val upMask = smoothstep(-0.35f, 0.15f, cosTh)
+                val hairFade = smoothstep(0.02f, 0.16f, t) * (1f - smoothstep(0.64f, 0.86f, t))
+                val hairW = (upMask * hairFade).coerceIn(0f, 1f)
+                val neckW = max((1f - upMask) * smoothstep(0.14f, 0.65f, t), smoothstep(0.68f, 0.90f, t)).coerceIn(0f, 1f)
+                val edgeSkinW = smoothstep(0.04f, 0.38f, t)
+                val lSkinR = lerp(anchorR[j], lerp(skinRgb[0], neckRgb[0], neckW), edgeSkinW)
+                val lSkinG = lerp(anchorG[j], lerp(skinRgb[1], neckRgb[1], neckW), edgeSkinW)
+                val lSkinB = lerp(anchorB[j], lerp(skinRgb[2], neckRgb[2], neckW), edgeSkinW)
+                vr[vi] = lerp(lSkinR, hairRgb[0], hairW).coerceIn(0f, 1f)
+                vg[vi] = lerp(lSkinG, hairRgb[1], hairW).coerceIn(0f, 1f)
+                vb[vi] = lerp(lSkinB, hairRgb[2], hairW).coerceIn(0f, 1f)
             }
         }
 
@@ -853,8 +1037,8 @@ class Tddfa3DMMEngine(private val context: Context) {
         vx[poleIdx] = 0f
         vy[poleIdx] = neckBaseY - 0.02f
         vz[poleIdx] = neckCenterZ
-        vu[poleIdx] = 0.50f
-        vv[poleIdx] = 0.96f
+        vu[poleIdx] = uvCenterU
+        vv[poleIdx] = (uvCenterV + 0.475f).coerceIn(0.02f, 0.98f)
         vr[poleIdx] = neckRgb[0] * 0.72f
         vg[poleIdx] = neckRgb[1] * 0.72f
         vb[poleIdx] = neckRgb[2] * 0.72f

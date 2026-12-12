@@ -140,15 +140,15 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
         <View style={styles.header}>
           <View style={{ flex: 1 }}>
             <Text style={styles.title} numberOfLines={1}>
-              3DMM Head Studio
+              3DMM Studio
             </Text>
             <Text style={styles.sub} numberOfLines={1}>
               {buildingDense
-                ? 'Running 3DDFA-V2 neural 3DMM...'
+                ? 'Running 3DDFA-V2...'
                 : denseInfo
-                  ? `3DDFA-V2 · ${displayVerts}k v / ${displayTris}k f${denseInfo.hasTexture ? ' · UV HD' : ''}`
+                  ? `3DDFA-V2 · ${displayVerts}k v / ${displayTris}k f${denseInfo.hasTexture ? ' · UV' : ''}`
                   : denseError
-                    ? 'Fallback 478pt mesh (3DMM unavailable)'
+                    ? 'Fallback 478pt mesh'
                     : `${mesh.landmarkCount} base pts`}
             </Text>
           </View>
