@@ -1,0 +1,53 @@
+name: Regression tests
+
+on:
+  pull_request:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  javascript:
+    name: TypeScript and regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  android-exif:
+    name: Android EXIF regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: npm ci
+      # These tests generate their own JPEGs and do not load ML model assets.
+      - name: Verify all EXIF orientations and detection-to-censor coordinates
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest --tests com.mlcameraapptemp.UprightImageTest --no-daemon -PreactNativeArchitectures=x86_64
+      - name: Upload native test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-exif-test-reports
+          path: android/app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore

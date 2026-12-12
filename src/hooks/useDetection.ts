@@ -22,6 +22,9 @@ interface UseDetectionReturn {
   /** True while a previous image is still being processed (caller should skip capture). */
   isBusy: () => boolean;
   processImage: (imageUri: string, keepFile?: boolean) => Promise<void>;
+  resetDetection: () => void;
+  /** Delete an owned frame only after any inference reading it has settled. */
+  releaseImage: (imageUri: string) => Promise<void>;
 }
 
 export function useDetection(): UseDetectionReturn {
@@ -34,7 +37,8 @@ export function useDetection(): UseDetectionReturn {
   const [fps, setFps] = useState(0);
 
   const lastFrameTimeRef = useRef<number | null>(null);
-  const isProcessingRef = useRef(false);
+  const inFlightRef = useRef<Promise<void> | null>(null);
+  const requestIdRef = useRef(0);
   const mountedRef = useRef(true);
   const modeRef = useRef<DetectionMode>(mode);
   modeRef.current = mode;
@@ -43,6 +47,7 @@ export function useDetection(): UseDetectionReturn {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      requestIdRef.current += 1;
     };
   }, []);
 
@@ -61,70 +66,91 @@ export function useDetection(): UseDetectionReturn {
 
   const processImage = useCallback(
     async (imageUri: string, keepFile = false) => {
-      if (isProcessingRef.current) {
-        if (!keepFile) deleteTempPhoto(imageUri);
+      // Live frames may be skipped. Retained (frozen) frames must instead wait
+      // for the active inference; only the newest queued request will run.
+      if (inFlightRef.current && !keepFile) {
+        await deleteTempPhoto(imageUri);
         return;
       }
-      isProcessingRef.current = true;
+      const requestId = ++requestIdRef.current;
       const requestedMode = modeRef.current;
-      const start = Date.now();
+      const previous = inFlightRef.current;
+      if (keepFile && mountedRef.current) setResults(null);
 
-      try {
-        let next: DetectionResult | null = null;
-        if (requestedMode === 'objects') {
-          next = { mode: 'objects', items: await detectObjects(imageUri, confidenceThreshold, maxResults) };
-        } else if (requestedMode === 'text') {
-          const items = await recognizeText(imageUri);
-          items.filter((t) => t.isLicensePlate).forEach((p) => addEntry('plate', p.text, 'camera'));
-          next = { mode: 'text', items };
-        } else if (requestedMode === 'faces') {
-          next = { mode: 'faces', items: await detectFaces(imageUri) };
-        } else if (requestedMode === 'mesh3d') {
-          next = { mode: 'mesh3d', mesh: await analyzeFace3D(imageUri) };
-        } else {
-          const [objects, texts, faces] = await Promise.all([
-            detectObjects(imageUri, confidenceThreshold, Math.min(3, maxResults))
-              .catch((e) => { console.warn('Objects error:', e); return []; }),
-            recognizeText(imageUri).catch((e) => { console.warn('Text error:', e); return []; }),
-            detectFaces(imageUri).catch((e) => { console.warn('Faces error:', e); return []; }),
-          ]);
-          const licensePlates = texts.filter((t) => t.isLicensePlate);
-          licensePlates.forEach((p) => addEntry('plate', p.text, 'camera'));
-          const otherTexts = texts.filter((t) => !t.isLicensePlate).slice(0, 3);
-          next = {
-            mode: 'smart',
-            objects,
-            texts: [...licensePlates, ...otherTexts],
-            faces: faces.slice(0, 3),
-          };
+      const task = Promise.resolve().then(async () => {
+        if (previous) await previous;
+        const isCurrent = () => mountedRef.current && requestIdRef.current === requestId;
+        const start = Date.now();
+        try {
+          if (!isCurrent()) return;
+          let next: DetectionResult | null = null;
+          if (requestedMode === 'objects') {
+            next = { mode: 'objects', items: await detectObjects(imageUri, confidenceThreshold, maxResults) };
+          } else if (requestedMode === 'text') {
+            const items = await recognizeText(imageUri);
+            next = { mode: 'text', items };
+          } else if (requestedMode === 'faces') {
+            next = { mode: 'faces', items: await detectFaces(imageUri) };
+          } else if (requestedMode === 'mesh3d') {
+            next = { mode: 'mesh3d', mesh: await analyzeFace3D(imageUri) };
+          } else {
+            const [objects, texts, faces] = await Promise.all([
+              detectObjects(imageUri, confidenceThreshold, Math.min(3, maxResults))
+                .catch((e) => { console.warn('Objects error:', e); return []; }),
+              recognizeText(imageUri).catch((e) => { console.warn('Text error:', e); return []; }),
+              detectFaces(imageUri).catch((e) => { console.warn('Faces error:', e); return []; }),
+            ]);
+            const licensePlates = texts.filter((t) => t.isLicensePlate);
+            const otherTexts = texts.filter((t) => !t.isLicensePlate).slice(0, 3);
+            next = {
+              mode: 'smart',
+              objects,
+              texts: [...licensePlates, ...otherTexts],
+              faces: faces.slice(0, 3),
+            };
+          }
+          if (isCurrent()) {
+            const texts = next?.mode === 'text' ? next.items : next?.mode === 'smart' ? next.texts : [];
+            texts.filter((t) => t.isLicensePlate).forEach((p) => addEntry('plate', p.text, 'camera'));
+            setResults(next);
+            setInferenceTime(Date.now() - start);
+            updateFps();
+          }
+        } catch (err) {
+          console.warn('Detection error:', err);
+        } finally {
+          if (!keepFile) await deleteTempPhoto(imageUri);
+          if (inFlightRef.current === task) inFlightRef.current = null;
         }
-        if (mountedRef.current && modeRef.current === requestedMode) {
-          setResults(next);
-          setInferenceTime(Date.now() - start);
-          updateFps();
-        }
-      } catch (err) {
-        console.warn('Detection error:', err);
-      } finally {
-        isProcessingRef.current = false;
-        if (!keepFile) deleteTempPhoto(imageUri);
-      }
+      });
+      inFlightRef.current = task;
+      await task;
     },
     [confidenceThreshold, maxResults, updateFps, addEntry],
   );
 
+  const resetDetection = useCallback(() => {
+    requestIdRef.current += 1;
+    setResults(null);
+  }, []);
+
+  const releaseImage = useCallback(async (uri: string) => {
+    await inFlightRef.current;
+    await deleteTempPhoto(uri);
+  }, []);
+
   const setMode = useCallback((m: DetectionMode) => {
     modeRef.current = m;
     setModeState(m);
-    setResults(null);
-  }, []);
+    resetDetection();
+  }, [resetDetection]);
 
   const toggleCamera = useCallback(() => {
     setUseBackCamera((v) => !v);
-    setResults(null);
-  }, []);
+    resetDetection();
+  }, [resetDetection]);
 
-  const isBusy = useCallback(() => isProcessingRef.current, []);
+  const isBusy = useCallback(() => inFlightRef.current !== null, []);
 
   return {
     results,
@@ -136,5 +162,7 @@ export function useDetection(): UseDetectionReturn {
     toggleCamera,
     isBusy,
     processImage,
+    resetDetection,
+    releaseImage,
   };
 }

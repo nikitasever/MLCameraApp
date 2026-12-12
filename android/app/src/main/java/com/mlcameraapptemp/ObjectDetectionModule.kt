@@ -1,11 +1,8 @@
 package com.mlcameraapptemp
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
 import android.graphics.Rect
 import android.net.Uri
-import androidx.exifinterface.media.ExifInterface
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -116,74 +113,8 @@ class ObjectDetectionModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
-    private data class DecodedFrame(val bitmap: Bitmap, val scaleX: Double, val scaleY: Double)
-
-    private fun decodeUpright(uriString: String, maxDim: Int): DecodedFrame {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        openStream(uriString).use { BitmapFactory.decodeStream(it, null, bounds) }
-        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Cannot decode image" }
-
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxDim) sample *= 2
-        val raw = openStream(uriString).use {
-            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-        } ?: throw IllegalStateException("Cannot decode image")
-
-        val orientation = try {
-            openStream(uriString).use { stream ->
-                ExifInterface(stream).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
-                )
-            }
-        } catch (_: Throwable) {
-            ExifInterface.ORIENTATION_NORMAL
-        }
-
-        val matrix = Matrix()
-        var swapsAxes = false
-        when (orientation) {
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
-            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
-                matrix.setRotate(180f)
-                matrix.postScale(-1f, 1f)
-            }
-            ExifInterface.ORIENTATION_TRANSPOSE -> {
-                matrix.setRotate(90f)
-                matrix.postScale(-1f, 1f)
-                swapsAxes = true
-            }
-            ExifInterface.ORIENTATION_ROTATE_90 -> {
-                matrix.setRotate(90f)
-                swapsAxes = true
-            }
-            ExifInterface.ORIENTATION_TRANSVERSE -> {
-                matrix.setRotate(270f)
-                matrix.postScale(-1f, 1f)
-                swapsAxes = true
-            }
-            ExifInterface.ORIENTATION_ROTATE_270 -> {
-                matrix.setRotate(270f)
-                swapsAxes = true
-            }
-        }
-
-        val bitmap = if (matrix.isIdentity) {
-            raw
-        } else {
-            val transformed = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
-            if (transformed !== raw) raw.recycle()
-            transformed
-        }
-
-        val fullW = if (swapsAxes) bounds.outHeight else bounds.outWidth
-        val fullH = if (swapsAxes) bounds.outWidth else bounds.outHeight
-        return DecodedFrame(
-            bitmap = bitmap,
-            scaleX = fullW.toDouble() / bitmap.width.toDouble(),
-            scaleY = fullH.toDouble() / bitmap.height.toDouble(),
-        )
-    }
+    private fun decodeUpright(uriString: String, maxDim: Int): UprightImage.Frame =
+        UprightImage.decode(maxDim) { openStream(uriString) }
 
     private fun runFaceDetection(uriString: String, detailed: Boolean): com.facebook.react.bridge.WritableArray {
         val frame = decodeUpright(uriString, 1280)
