@@ -30,7 +30,7 @@ npx react-native run-ios
 
 ## Architecture
 - **Camera**: react-native-vision-camera v4 (periodic silent snapshots → ML Kit)
-- **Scene/Object labels**: Google ML Kit Image Labeling (on-device)
+- **Objects**: ML Kit Object Detection (boxes) + Image Labeling per crop, native module `ObjectDetectionModule.kt`
 - **Text Recognition**: Google ML Kit OCR (on-device)
 - **Face Detection**: Google ML Kit Face Detection (on-device)
 - All ML runs entirely on-device — no internet required

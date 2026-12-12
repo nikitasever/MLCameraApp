@@ -40,18 +40,42 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
   const toView = (box: { x: number; y: number; width: number; height: number }) =>
     applyTransform(box, transform);
 
-  // ── Object labels (no bounding boxes from ML Kit) ──
-  const renderObjectLabels = (items: DetectedObject[], color: string) => (
-    <View style={styles.labelsContainer}>
-      {items.map((item) => (
-        <View key={item.id} style={[styles.labelPill, { borderColor: color }]}>
-          <Text style={[styles.labelText, { color }]}>
-            {item.label} {Math.round(item.confidence * 100)}%
-          </Text>
-        </View>
-      ))}
-    </View>
-  );
+  // ── Objects: boxes when available, otherwise scene-label pills ──
+  const renderObjects = (items: DetectedObject[], color: string) => {
+    const boxed = items.filter((i) => i.boundingBox.width > 0 && i.boundingBox.height > 0);
+    const plain = items.filter((i) => !(i.boundingBox.width > 0 && i.boundingBox.height > 0));
+    return (
+      <>
+        {boxed.map((item) => {
+          const pos = toView(item.boundingBox);
+          return (
+            <View key={item.id} style={[styles.box, { left: pos.x, top: pos.y, width: pos.width, height: pos.height, borderColor: color }]}>
+              <View style={[styles.cornerTL, { borderColor: color }]} />
+              <View style={[styles.cornerTR, { borderColor: color }]} />
+              <View style={[styles.cornerBL, { borderColor: color }]} />
+              <View style={[styles.cornerBR, { borderColor: color }]} />
+              <View style={[styles.tag, { backgroundColor: 'rgba(0,0,0,0.75)' }]}>
+                <Text style={[styles.tagText, { color }]} numberOfLines={1}>
+                  {item.label} {Math.round(item.confidence * 100)}%
+                </Text>
+              </View>
+            </View>
+          );
+        })}
+        {plain.length > 0 && (
+          <View style={styles.labelsContainer}>
+            {plain.map((item) => (
+              <View key={item.id} style={[styles.labelPill, { borderColor: color }]}>
+                <Text style={[styles.labelText, { color }]}>
+                  {item.label} {Math.round(item.confidence * 100)}%
+                </Text>
+              </View>
+            ))}
+          </View>
+        )}
+      </>
+    );
+  };
 
   // ── Text box with license plate highlight ──
   const renderTextBox = (item: DetectedText, defaultColor: string) => {
@@ -108,7 +132,7 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
   // ── Render per mode ──
   const renderContent = () => {
     if (results.mode === 'objects') {
-      return renderObjectLabels(results.items, DETECTION_COLORS.objects);
+      return renderObjects(results.items, DETECTION_COLORS.objects);
     }
 
     if (results.mode === 'text') {
@@ -127,7 +151,7 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
       return (
         <>
           {results.objects.length > 0 &&
-            renderObjectLabels(results.objects, DETECTION_COLORS.objects)}
+            renderObjects(results.objects, DETECTION_COLORS.objects)}
           {results.texts.map((item) =>
             renderTextBox(item, DETECTION_COLORS.text),
           )}

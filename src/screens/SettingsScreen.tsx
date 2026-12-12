@@ -78,7 +78,7 @@ const SettingsScreen: React.FC = () => {
 
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Model Info</Text>
-        <InfoRow label="Object Detection" value="ML Kit Image Labeling" />
+        <InfoRow label="Object Detection" value="ML Kit Object Detection + Labeling" />
         <InfoRow label="Text Recognition" value="ML Kit OCR" />
         <InfoRow label="Face Detection" value="ML Kit Face" />
         <InfoRow label="License Plates" value="Pattern matching" />
@@ -93,7 +93,7 @@ const SettingsScreen: React.FC = () => {
         </View>
         <View style={styles.modeInfo}>
           <View style={[styles.dot, { backgroundColor: DETECTION_COLORS.objects }]} />
-          <Text style={styles.label}>Objects — scene labels</Text>
+          <Text style={styles.label}>Objects — boxes + labels</Text>
         </View>
         <View style={styles.modeInfo}>
           <View style={[styles.dot, { backgroundColor: DETECTION_COLORS.text }]} />
