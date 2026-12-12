@@ -46,6 +46,7 @@ const CameraScreen: React.FC = () => {
   const { addEntry } = useHistory();
 
   const [frameSize, setFrameSize] = useState({ width: 1080, height: 1920 });
+  const [photoMirrored, setPhotoMirrored] = useState(false);
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
   const [torchOn, setTorchOn] = useState(false);
   const [frozenUri, setFrozenUri] = useState<string | null>(null);
@@ -153,6 +154,7 @@ const CameraScreen: React.FC = () => {
             const long = Math.max(photo.width, photo.height);
             const short = Math.min(photo.width, photo.height);
             setFrameSize(portrait ? { width: short, height: long } : { width: long, height: short });
+            setPhotoMirrored(Boolean(photo.isMirrored));
             await processRef.current(uri);
           }
         } catch {
@@ -361,7 +363,7 @@ const CameraScreen: React.FC = () => {
         frameHeight={frameSize.height}
         inferenceTime={inferenceTime}
         fps={fps}
-        mirror={!useBackCamera}
+        mirror={!useBackCamera && !photoMirrored}
         showStats={showStats}
         onTextPress={handleTextPress}
         onObjectPress={handleObjectPress}

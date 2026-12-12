@@ -190,14 +190,17 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
     const pos = visibleBox(item.boundingBox);
     if (!pos) return null;
 
-    const parts: string[] = [];
+    const parts: string[] = ['Face'];
     if (item.smilingProbability != null) {
       const pct = Math.round(item.smilingProbability * 100);
-      if (pct > 60) parts.push(`Smile ${pct}%`);
+      if (pct >= 55) parts.push(`Smile ${pct}%`);
     }
     if (item.leftEyeOpenProbability != null && item.rightEyeOpenProbability != null) {
       const avg = (item.leftEyeOpenProbability + item.rightEyeOpenProbability) / 2;
-      if (avg < 0.3) parts.push('Eyes closed');
+      if (avg < 0.35) parts.push('Eyes closed');
+    }
+    if (item.headEulerAngleY != null && Math.abs(item.headEulerAngleY) > 22) {
+      parts.push(item.headEulerAngleY > 0 ? 'Turned L' : 'Turned R');
     }
 
     const placeTagInside = pos.y + pos.height > size.height - 32;
@@ -213,17 +216,15 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
         <View style={[styles.cornerBL, { borderColor: color }]} />
         <View style={[styles.cornerBR, { borderColor: color }]} />
 
-        {parts.length > 0 && (
-          <View
-            style={[
-              styles.faceTag,
-              placeTagInside ? { bottom: 4 } : { bottom: -26 },
-              { backgroundColor: 'rgba(0,0,0,0.82)' },
-            ]}
-          >
-            <Text style={[styles.tagText, { color }]}>{parts.join(' \u00B7 ')}</Text>
-          </View>
-        )}
+        <View
+          style={[
+            styles.faceTag,
+            placeTagInside ? { bottom: 4 } : { bottom: -26 },
+            { backgroundColor: 'rgba(0,0,0,0.82)' },
+          ]}
+        >
+          <Text style={[styles.tagText, { color }]}>{parts.join(' \u00B7 ')}</Text>
+        </View>
       </View>
     );
   };
