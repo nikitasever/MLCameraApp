@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   View,
@@ -7,11 +7,17 @@ import {
   TouchableOpacity,
   ScrollView,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import FaceMesh3DCanvas from './FaceMesh3DCanvas';
-import { FaceMesh3DResult } from '../types/detection';
-import { exportFaceObj, groupBlendshapes } from '../ml/FaceMesh3D';
+import { Dense3DMMInfo, FaceMesh3DResult } from '../types/detection';
+import {
+  exportDense3DModel,
+  exportFaceObj,
+  groupBlendshapes,
+  reconstructDense3DMM,
+} from '../ml/FaceMesh3D';
 
 interface Face3DStudioModalProps {
   visible: boolean;
@@ -20,25 +26,22 @@ interface Face3DStudioModalProps {
 }
 
 type RenderStyle = 'photo' | 'depth' | 'wireframe' | 'points';
-type QualityLevel = 0 | 1 | 2; // 0=Std (~2.2k), 1=HD (~8.8k), 2=Ultra (~35k .OBJ)
 type InspectorTab = 'muscles' | 'geometry';
-
-const QUALITY_LABELS: Record<QualityLevel, string> = {
-  0: 'Std 2k',
-  1: 'HD 9k',
-  2: 'Ultra 35k',
-};
 
 const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, onClose }) => {
   const insets = useSafeAreaInsets();
   const [renderStyle, setRenderStyle] = useState<RenderStyle>('photo');
   const [fullHead, setFullHead] = useState(true);
-  const [quality, setQuality] = useState<QualityLevel>(1);
+  const [ultraSubdiv, setUltraSubdiv] = useState(false); // false = 41k/82k 3DMM, true = 164k/328k Ultra
   const [autoRotate, setAutoRotate] = useState(true);
   const [panelVisible, setPanelVisible] = useState(true);
   const [tab, setTab] = useState<InspectorTab>('muscles');
   const [onlyActive, setOnlyActive] = useState(false);
-  const [exporting, setExporting] = useState(false);
+
+  const [denseInfo, setDenseInfo] = useState<Dense3DMMInfo | null>(null);
+  const [buildingDense, setBuildingDense] = useState(false);
+  const [denseError, setDenseError] = useState<string | null>(null);
+  const [exportingFmt, setExportingFmt] = useState<'glb' | 'obj' | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const groups = useMemo(
@@ -46,21 +49,72 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
     [mesh],
   );
 
-  const cycleQuality = () => {
-    setQuality((q) => ((q + 1) % 3) as QualityLevel);
+  // Automatically reconstruct the 41k-vertex 3DDFA-V2 3DMM head + 1024x1024 HD UV texture when Studio opens
+  useEffect(() => {
+    if (!visible || !mesh) {
+      setDenseInfo(null);
+      setDenseError(null);
+      setBuildingDense(false);
+      return;
+    }
+
+    let cancelled = false;
+    setBuildingDense(true);
+    setDenseError(null);
+
+    reconstructDense3DMM(mesh, fullHead)
+      .then((info) => {
+        if (!cancelled) {
+          setDenseInfo(info);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setDenseInfo(null);
+          setDenseError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setBuildingDense(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, mesh, fullHead]);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 4500);
   };
 
-  const handleExport = async () => {
-    if (!mesh || exporting) return;
-    setExporting(true);
+  const handleExport = async (format: 'glb' | 'obj') => {
+    if (!mesh || exportingFmt) return;
+    setExportingFmt(format);
     try {
-      const res = await exportFaceObj(mesh, fullHead, quality);
-      setToast(`Saved ${res.fileName} (${res.vertexCount}v / ${res.triangleCount}f)`);
-      setTimeout(() => setToast(null), 4000);
+      if (denseInfo) {
+        const res = await exportDense3DModel(denseInfo.meshId, format, ultraSubdiv);
+        const vK = (res.vertexCount / 1000).toFixed(1);
+        const fK = (res.triangleCount / 1000).toFixed(1);
+        const extra =
+          format === 'obj' && res.companionCount
+            ? ` + .mtl & HD .jpg`
+            : format === 'glb'
+              ? ' (UV Photo embedded)'
+              : '';
+        showToast(`Saved ${res.fileName} (${vK}k v / ${fK}k f)${extra}`);
+      } else if (format === 'obj') {
+        const res = await exportFaceObj(mesh, fullHead, 2);
+        showToast(`Saved ${res.fileName} (${res.vertexCount}v / ${res.triangleCount}f)`);
+      } else {
+        Alert.alert('3DMM loading', 'Wait a moment for 3DDFA-V2 3DMM reconstruction to finish.');
+      }
     } catch (err) {
       Alert.alert('Export failed', `${err}`);
     } finally {
-      setExporting(false);
+      setExportingFmt(null);
     }
   };
 
@@ -68,6 +122,16 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
 
   const g = mesh.geometry;
   const pose = mesh.pose;
+  const displayVerts = denseInfo
+    ? ultraSubdiv
+      ? Math.round((denseInfo.vertexCount * 4) / 1000)
+      : Math.round(denseInfo.vertexCount / 1000)
+    : 14;
+  const displayTris = denseInfo
+    ? ultraSubdiv
+      ? Math.round((denseInfo.triangleCount * 4) / 1000)
+      : Math.round(denseInfo.triangleCount / 1000)
+    : 28;
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
@@ -75,21 +139,41 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
         {/* Header */}
         <View style={styles.header}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.title}>3D Head Studio</Text>
-            <Text style={styles.sub}>
-              {QUALITY_LABELS[quality]} · {mesh.profileCalibrated ? '3-Angle Calibrated' : `${mesh.landmarkCount} base pts`}
+            <Text style={styles.title} numberOfLines={1}>
+              3DMM Head Studio
+            </Text>
+            <Text style={styles.sub} numberOfLines={1}>
+              {buildingDense
+                ? 'Running 3DDFA-V2 neural 3DMM...'
+                : denseInfo
+                  ? `3DDFA-V2 · ${displayVerts}k v / ${displayTris}k f${denseInfo.hasTexture ? ' · UV HD' : ''}`
+                  : denseError
+                    ? 'Fallback 478pt mesh (3DMM unavailable)'
+                    : `${mesh.landmarkCount} base pts`}
             </Text>
           </View>
           <View style={styles.headerActions}>
-            <TouchableOpacity style={styles.qualBtn} onPress={cycleQuality}>
-              <Text style={styles.qualText}>{QUALITY_LABELS[quality]}</Text>
+            <TouchableOpacity
+              style={[styles.qualBtn, ultraSubdiv && styles.qualBtnUltra]}
+              onPress={() => setUltraSubdiv((v) => !v)}
+            >
+              <Text style={[styles.qualText, ultraSubdiv && { color: '#000' }]}>
+                {ultraSubdiv ? '164k' : '41k'}
+              </Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={[styles.exportBtn, exporting && { opacity: 0.6 }]}
-              onPress={handleExport}
-              disabled={exporting}
+              style={[styles.exportBtn, (exportingFmt !== null || buildingDense) && { opacity: 0.55 }]}
+              onPress={() => handleExport('glb')}
+              disabled={exportingFmt !== null || buildingDense}
             >
-              <Text style={styles.exportText}>{exporting ? '...' : '.OBJ'}</Text>
+              <Text style={styles.exportText}>{exportingFmt === 'glb' ? '...' : '.GLB'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.exportObjBtn, exportingFmt !== null && { opacity: 0.55 }]}
+              onPress={() => handleExport('obj')}
+              disabled={exportingFmt !== null}
+            >
+              <Text style={styles.exportObjText}>{exportingFmt === 'obj' ? '...' : '.OBJ'}</Text>
             </TouchableOpacity>
             <TouchableOpacity style={styles.closeBtn} onPress={onClose}>
               <Text style={styles.closeText}>✕</Text>
@@ -104,18 +188,26 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
             landmarks={mesh.landmarks}
             vertexColors={mesh.vertexColors}
             hairColor={mesh.hairColor}
+            denseMeshId={denseInfo?.meshId ?? null}
             mode="interactive3d"
             renderStyle={renderStyle}
             fullHead={fullHead}
             depthScale={mesh.depthScale ?? 1.0}
-            subdivLevels={quality}
+            subdivLevels={1}
             frameWidth={mesh.imageWidth}
             frameHeight={mesh.imageHeight}
             autoRotate={autoRotate}
           />
           <Text style={styles.gestureHint} pointerEvents="none">
-            Drag to rotate 360° · Pinch to zoom · Double-tap to reset
+            Drag 360° · Pinch zoom · Double-tap reset
           </Text>
+
+          {buildingDense && (
+            <View style={styles.loadingPill} pointerEvents="none">
+              <ActivityIndicator size="small" color="#00F0FF" />
+              <Text style={styles.loadingText}>Building 3DDFA-V2 3DMM + UV Texture...</Text>
+            </View>
+          )}
 
           <View style={styles.styleBar}>
             <TouchableOpacity
@@ -133,7 +225,7 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
                 onPress={() => setRenderStyle(s)}
               >
                 <Text style={[styles.styleChipText, renderStyle === s && { color: '#000' }]}>
-                  {s === 'photo' ? 'Photo' : s === 'depth' ? '3D' : s === 'wireframe' ? 'Wire' : 'Pts'}
+                  {s === 'photo' ? 'UV Photo' : s === 'depth' ? 'Sculpt' : s === 'wireframe' ? 'Wire' : 'Pts'}
                 </Text>
               </TouchableOpacity>
             ))}
@@ -173,7 +265,7 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
                 onPress={() => setTab('geometry')}
               >
                 <Text style={[styles.tabText, tab === 'geometry' && styles.tabTextActive]}>
-                  3D Anatomy
+                  3DMM Specs
                 </Text>
               </TouchableOpacity>
               {tab === 'muscles' && (
@@ -221,8 +313,28 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
               ) : (
                 <View style={styles.geomCard}>
                   <GeomRow
-                    label="Mesh Density (.OBJ)"
-                    value={`${QUALITY_LABELS[quality]} (${quality === 2 ? '2x' : quality === 1 ? '1x' : '0x'} Loop Subdiv + vn + RGB)`}
+                    label="3D Reconstruction Engine"
+                    value={
+                      denseInfo
+                        ? `${denseInfo.engine} (${denseInfo.inferenceMs}ms)`
+                        : denseError
+                          ? `Fallback (${denseError.slice(0, 28)})`
+                          : 'MediaPipe 478pt'
+                    }
+                  />
+                  {denseInfo && (
+                    <GeomRow
+                      label="Export Density (.GLB / .OBJ)"
+                      value={
+                        ultraSubdiv
+                          ? `~${(denseInfo.vertexCount * 4).toLocaleString()} v / ~${(denseInfo.triangleCount * 4).toLocaleString()} f (1x Loop)`
+                          : `${denseInfo.vertexCount.toLocaleString()} v / ${denseInfo.triangleCount.toLocaleString()} f`
+                      }
+                    />
+                  )}
+                  <GeomRow
+                    label="UV Photo Texture Atlas"
+                    value={denseInfo?.hasTexture ? '1024×1024 HD JPEG (embedded in .GLB)' : 'Per-vertex RGB'}
                   />
                   {mesh.depthScale != null && (
                     <GeomRow
@@ -305,11 +417,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 10,
-    gap: 8,
+    gap: 6,
   },
   title: {
     color: '#FFF',
-    fontSize: 20,
+    fontSize: 18,
     fontWeight: '800',
   },
   sub: {
@@ -321,15 +433,18 @@ const styles = StyleSheet.create({
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
   },
   qualBtn: {
     backgroundColor: 'rgba(255, 215, 0, 0.18)',
     borderWidth: 1,
     borderColor: '#FFD700',
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     paddingVertical: 7,
     borderRadius: 10,
+  },
+  qualBtnUltra: {
+    backgroundColor: '#FFD700',
   },
   qualText: {
     color: '#FFD700',
@@ -338,30 +453,43 @@ const styles = StyleSheet.create({
   },
   exportBtn: {
     backgroundColor: '#00FF88',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
     borderRadius: 10,
   },
   exportText: {
     color: '#000',
-    fontSize: 12,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  exportObjBtn: {
+    backgroundColor: 'rgba(0, 240, 255, 0.16)',
+    borderWidth: 1,
+    borderColor: '#00F0FF',
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  exportObjText: {
+    color: '#00F0FF',
+    fontSize: 11,
     fontWeight: '800',
   },
   closeBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     backgroundColor: 'rgba(255,255,255,0.12)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   closeText: {
     color: '#FFF',
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '700',
   },
   viewport: {
-    height: '46%',
+    height: '48%',
     minHeight: 280,
     backgroundColor: '#070914',
     borderRadius: 16,
@@ -386,6 +514,25 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: 10,
   },
+  loadingPill: {
+    position: 'absolute',
+    top: 40,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(10, 14, 34, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(0, 240, 255, 0.45)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+  },
+  loadingText: {
+    color: '#00F0FF',
+    fontSize: 11,
+    fontWeight: '700',
+  },
   styleBar: {
     position: 'absolute',
     bottom: 10,
@@ -397,7 +544,7 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   styleChip: {
-    backgroundColor: 'rgba(0,0,0,0.70)',
+    backgroundColor: 'rgba(0,0,0,0.72)',
     paddingHorizontal: 9,
     paddingVertical: 6,
     borderRadius: 13,
@@ -544,7 +691,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 10,
     borderRadius: 20,
-    maxWidth: '92%',
+    maxWidth: '94%',
   },
   toastText: {
     color: '#000',

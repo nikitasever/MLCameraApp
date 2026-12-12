@@ -1,15 +1,28 @@
 import { NativeModules } from 'react-native';
-import { FaceMesh3DResult } from '../types/detection';
+import { Dense3DMMInfo, FaceMesh3DResult } from '../types/detection';
 
-interface ExportObjResult {
+export interface ExportMeshResult {
   fileName: string;
   uri: string;
   vertexCount: number;
   triangleCount: number;
+  format?: string;
+  companionCount?: number;
 }
 
 interface NativeFaceMesh3D {
   analyzeFace3D(uri: string): Promise<FaceMesh3DResult | null>;
+  reconstructDense3DMM(
+    imageUri: string | null,
+    landmarks: number[],
+    fullHead: boolean,
+    depthScale: number,
+  ): Promise<Dense3DMMInfo>;
+  exportDenseModel(
+    meshId: string,
+    format: 'glb' | 'obj',
+    ultraSubdiv: boolean,
+  ): Promise<ExportMeshResult>;
   exportObj(
     landmarks: number[],
     vertexColors: number[] | null,
@@ -18,7 +31,7 @@ interface NativeFaceMesh3D {
     fullHead: boolean,
     depthScale: number,
     subdivLevels: number,
-  ): Promise<ExportObjResult>;
+  ): Promise<ExportMeshResult>;
 }
 
 const Native: NativeFaceMesh3D | undefined = NativeModules.MLFaceMesh3D;
@@ -28,11 +41,37 @@ export async function analyzeFace3D(imageUri: string): Promise<FaceMesh3DResult 
   return Native.analyzeFace3D(imageUri);
 }
 
+export async function reconstructDense3DMM(
+  mesh: FaceMesh3DResult,
+  fullHead = true,
+): Promise<Dense3DMMInfo> {
+  if (!Native) {
+    throw new Error('Native 3DMM module is unavailable');
+  }
+  return Native.reconstructDense3DMM(
+    mesh.sourceImageUri ?? null,
+    mesh.landmarks,
+    fullHead,
+    mesh.depthScale ?? 1.0,
+  );
+}
+
+export async function exportDense3DModel(
+  meshId: string,
+  format: 'glb' | 'obj',
+  ultraSubdiv = false,
+): Promise<ExportMeshResult> {
+  if (!Native) {
+    throw new Error('Native 3DMM module is unavailable');
+  }
+  return Native.exportDenseModel(meshId, format, ultraSubdiv);
+}
+
 export async function exportFaceObj(
   mesh: FaceMesh3DResult,
   fullHead = true,
   subdivLevels = 1,
-): Promise<ExportObjResult> {
+): Promise<ExportMeshResult> {
   if (!Native) {
     throw new Error('Native 3D Face Mesh module is unavailable');
   }

@@ -62,6 +62,29 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Restore 3DDFA-V2 compiled assets cache
+        id: cache-3ddfa
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/app/src/main/assets/mb1_120x120.onnx
+            android/app/src/main/assets/bfm_v3_compact.bin
+          key: 3ddfa-v2-assets-${{ hashFiles('scripts/prepare-3ddfa-assets.py') }}
+
+      - name: Setup Python (for 3DDFA-V2 asset compilation)
+        if: steps.cache-3ddfa.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Prepare 3DDFA-V2 ONNX & BFM v3 assets
+        if: steps.cache-3ddfa.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --quiet numpy onnx onnxruntime
+          python -m pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch
+          python scripts/prepare-3ddfa-assets.py
+
       - name: Typecheck
         run: npm run typecheck
 

@@ -98,4 +98,9 @@ class FaceMesh3DViewManager : SimpleViewManager<FaceMesh3DView>() {
     fun setAutoRotate(view: FaceMesh3DView, enabled: Boolean) {
         view.setAutoRotate(enabled)
     }
+
+    @ReactProp(name = "denseMeshId")
+    fun setDenseMeshId(view: FaceMesh3DView, meshId: String?) {
+        view.setDenseMeshId(meshId)
+    }
 }

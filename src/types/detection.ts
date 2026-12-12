@@ -48,6 +48,7 @@ export interface Face3DGeometry {
 export interface FaceMesh3DResult {
   imageWidth: number;
   imageHeight: number;
+  sourceImageUri?: string;
   landmarkCount: number;
   landmarks: number[]; // flat [x0, y0, z0, ...] (478 * 3)
   vertexColors?: number[]; // flat [r0, g0, b0, ...] in 0..1
@@ -57,6 +58,16 @@ export interface FaceMesh3DResult {
   blendshapes: Record<string, number>;
   pose?: { yaw?: number; pitch?: number; roll?: number };
   geometry?: Face3DGeometry;
+}
+
+export interface Dense3DMMInfo {
+  meshId: string;
+  vertexCount: number;
+  triangleCount: number;
+  hasTexture: boolean;
+  fullHead: boolean;
+  engine: string;
+  inferenceMs: number;
 }
 
 export interface DetectedObject {

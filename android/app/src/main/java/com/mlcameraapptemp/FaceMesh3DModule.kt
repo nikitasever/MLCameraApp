@@ -40,6 +40,7 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val tddfaEngine: Tddfa3DMMEngine by lazy { Tddfa3DMMEngine(reactContext) }
 
     private val landmarker: FaceLandmarker by lazy {
         val baseOptions = BaseOptions.builder()
@@ -96,6 +97,53 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
                 )
             } catch (e: Throwable) {
                 promise.reject("E_EXPORT_OBJ", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun reconstructDense3DMM(
+        imageUri: String?,
+        landmarks: ReadableArray,
+        fullHead: Boolean,
+        depthScale: Double,
+        promise: Promise,
+    ) {
+        executor.execute {
+            try {
+                promise.resolve(runReconstructDense3DMM(imageUri, landmarks, fullHead, depthScale))
+            } catch (e: Throwable) {
+                promise.reject("E_3DMM", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun exportDenseModel(
+        meshId: String,
+        format: String,
+        ultraSubdiv: Boolean,
+        promise: Promise,
+    ) {
+        executor.execute {
+            try {
+                val mesh = DenseHead3DStore.get(meshId)
+                    ?: throw IllegalStateException("3DMM mesh expired; please re-open 3D Studio")
+                val res = if (format.equals("glb", ignoreCase = true)) {
+                    GlbObjExporter.exportGlb(reactContext, mesh, ultraSubdiv)
+                } else {
+                    GlbObjExporter.exportTexturedObj(reactContext, mesh, ultraSubdiv)
+                }
+                val map = Arguments.createMap()
+                map.putString("fileName", res.fileName)
+                map.putString("uri", res.uri)
+                map.putInt("vertexCount", res.vertexCount)
+                map.putInt("triangleCount", res.triangleCount)
+                map.putString("format", res.format)
+                map.putInt("companionCount", res.companionFiles.size)
+                promise.resolve(map)
+            } catch (e: Throwable) {
+                promise.reject("E_EXPORT_DENSE", e.message, e)
             }
         }
     }
@@ -200,6 +248,17 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
             out.putInt("imageWidth", bitmap.width)
             out.putInt("imageHeight", bitmap.height)
             out.putInt("landmarkCount", lms.size)
+
+            // Cache upright face frame so 3D Studio can immediately run 3DDFA-V2 3DMM even after temp camera file cleanup
+            try {
+                val snapFile = File(reactContext.cacheDir, "last_face_3d.jpg")
+                FileOutputStream(snapFile).use { fos ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 94, fos)
+                }
+                out.putString("sourceImageUri", "file://${snapFile.absolutePath}")
+            } catch (_: Throwable) {
+                out.putString("sourceImageUri", uriString)
+            }
 
             val flat = Arguments.createArray()
             val colors = Arguments.createArray()
@@ -420,5 +479,64 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
         res.putInt("vertexCount", count)
         res.putInt("triangleCount", objTris.size)
         return res
+    }
+
+    private fun runReconstructDense3DMM(
+        imageUri: String?,
+        landmarks: ReadableArray,
+        fullHead: Boolean,
+        depthScale: Double,
+    ): com.facebook.react.bridge.WritableMap {
+        val fallbackFile = File(reactContext.cacheDir, "last_face_3d.jpg")
+        val targetUri = when {
+            !imageUri.isNullOrBlank() && (
+                imageUri.startsWith("content://") ||
+                    File(imageUri.removePrefix("file://")).exists()
+                ) -> imageUri
+            fallbackFile.exists() -> "file://${fallbackFile.absolutePath}"
+            else -> throw IllegalStateException("No face image available for 3DMM reconstruction")
+        }
+
+        val bitmap = decodeUpright(targetUri, 1280)
+        try {
+            val count = landmarks.size() / 3
+            var minX = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
+
+            if (count >= 468) {
+                for (i in 0 until count) {
+                    val x = landmarks.getDouble(i * 3).toFloat() * bitmap.width
+                    val y = landmarks.getDouble(i * 3 + 1).toFloat() * bitmap.height
+                    if (x < minX) minX = x; if (x > maxX) maxX = x
+                    if (y < minY) minY = y; if (y > maxY) maxY = y
+                }
+            } else {
+                // Fallback centered face box
+                minX = bitmap.width * 0.2f; maxX = bitmap.width * 0.8f
+                minY = bitmap.height * 0.2f; maxY = bitmap.height * 0.8f
+            }
+
+            val faceBox = floatArrayOf(minX, minY, maxX, maxY)
+            val mesh = tddfaEngine.reconstruct(
+                bitmap = bitmap,
+                faceBox = faceBox,
+                fullHead = fullHead,
+                depthScale = depthScale.toFloat(),
+            )
+
+            val res = Arguments.createMap()
+            res.putString("meshId", mesh.id)
+            res.putInt("vertexCount", mesh.vertexCount)
+            res.putInt("triangleCount", mesh.triangleCount)
+            res.putBoolean("hasTexture", mesh.texture != null)
+            res.putBoolean("fullHead", mesh.fullHead)
+            res.putString("engine", mesh.engineName)
+            res.putInt("inferenceMs", mesh.inferenceMs)
+            return res
+        } finally {
+            bitmap.recycle()
+        }
     }
 }

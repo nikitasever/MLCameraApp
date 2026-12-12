@@ -1,10 +1,12 @@
 package com.mlcameraapptemp
 
 import android.content.Context
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Shader
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -41,9 +43,29 @@ class FaceMesh3DView(context: Context) : View(context) {
     private var frameWidth: Float = 720f
     private var frameHeight: Float = 1280f
     private var autoRotate: Boolean = false
+    private var denseMeshId: String? = null
 
     private var cachedMesh: FullHead3DBuilder.MeshData? = null
     private var meshDirty: Boolean = true
+    private var cachedShaderMeshId: String? = null
+    private var cachedBitmapShader: BitmapShader? = null
+    private val denseTriPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val denseWirePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(110, 0, 240, 255)
+        strokeWidth = 0.85f
+        style = Paint.Style.STROKE
+    }
+    private val densePointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeWidth = 2.0f
+        strokeCap = Paint.Cap.ROUND
+    }
+    // Lazy-allocated reusable GPU drawVertices batch buffers (zero per-frame GC)
+    private val batchTris = 8192
+    private var batchVerts: FloatArray? = null
+    private var batchTexs: FloatArray? = null
+    private var batchColors: IntArray? = null
 
     // Interactive 3D camera controls
     private var yawDeg: Float = 20f
@@ -222,6 +244,15 @@ class FaceMesh3DView(context: Context) : View(context) {
         updateSpin()
     }
 
+    fun setDenseMeshId(meshId: String?) {
+        if (denseMeshId != meshId) {
+            denseMeshId = meshId
+            cachedShaderMeshId = null
+            cachedBitmapShader = null
+            invalidate()
+        }
+    }
+
     private fun updateSpin() {
         removeCallbacks(spinRunnable)
         if (autoRotate && mode == "interactive3d" && isAttachedToWindow) {
@@ -280,13 +311,19 @@ class FaceMesh3DView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val count = landmarks.size / 3
-        if (count < 468 || width <= 0 || height <= 0) return
+        if (width <= 0 || height <= 0) return
 
         if (mode == "interactive3d") {
-            drawInteractive3D(canvas)
+            val dense = DenseHead3DStore.get(denseMeshId)
+            if (dense != null) {
+                drawDense3DMM(canvas, dense)
+                return
+            }
+            val count = landmarks.size / 3
+            if (count >= 468) drawInteractive3D(canvas)
         } else {
-            drawArOverlay(canvas, count)
+            val count = landmarks.size / 3
+            if (count >= 468) drawArOverlay(canvas, count)
         }
     }
 
@@ -598,6 +635,247 @@ class FaceMesh3DView(context: Context) : View(context) {
                     drawEdgeSet(canvas, FaceMeshTopology.lipEdges, sx, sy, faceCount, lipPaint)
                 }
             }
+        }
+    }
+
+    /**
+     * Hardware-accelerated 60fps renderer for full 41k-vertex / 82k-triangle 3DDFA-V2 3DMM meshes
+     * using GPU Canvas.drawVertices() + BitmapShader UV Photo Texture + O(N) 256-bucket depth sort.
+     */
+    private fun drawDense3DMM(canvas: Canvas, mesh: DenseHead3DStore.DenseMesh) {
+        val vw = width.toFloat()
+        val vh = height.toFloat()
+        val cxScreen = vw * 0.5f
+        val cyScreen = vh * 0.5f
+
+        val count = mesh.vx.size
+        val yawRad = Math.toRadians(yawDeg.toDouble()).toFloat()
+        val pitchRad = Math.toRadians(pitchDeg.toDouble()).toFloat()
+        val cosY = cos(yawRad); val sinY = sin(yawRad)
+        val cosP = cos(pitchRad); val sinP = sin(pitchRad)
+
+        val camDist = 3.5f
+        val focal = min(vw, vh) * 0.42f * zoom
+
+        val rx = FloatArray(count)
+        val ry = FloatArray(count)
+        val rz = FloatArray(count)
+        val sx = FloatArray(count)
+        val sy = FloatArray(count)
+        var minZ = Float.POSITIVE_INFINITY
+        var maxZ = Float.NEGATIVE_INFINITY
+
+        // DenseMesh is right-handed Y-up (+Z forward); screen flips Y (cy - y2 * persp)
+        val mvx = mesh.vx; val mvy = mesh.vy; val mvz = mesh.vz
+        for (i in 0 until count) {
+            val x1 = mvx[i] * cosY + mvz[i] * sinY
+            val z1 = -mvx[i] * sinY + mvz[i] * cosY
+            val y1 = mvy[i]
+
+            val y2 = y1 * cosP - z1 * sinP
+            val z2 = y1 * sinP + z1 * cosP
+
+            rx[i] = x1; ry[i] = y2; rz[i] = z2
+            if (z2 < minZ) minZ = z2
+            if (z2 > maxZ) maxZ = z2
+
+            val persp = focal / (camDist - z2).coerceAtLeast(0.6f)
+            sx[i] = cxScreen + x1 * persp
+            sy[i] = cyScreen - y2 * persp
+        }
+        val zRange = max(0.01f, maxZ - minZ)
+
+        if (renderStyle == "points") {
+            val step = if (isDragging) 3 else 2
+            val facePts = FloatArray((count / step + 4) * 2)
+            val shellPts = FloatArray((count / step + 4) * 2)
+            var fp = 0; var sp = 0
+            val zCut = minZ + zRange * 0.30f
+            var i = 0
+            while (i < count) {
+                if (rz[i] >= zCut) {
+                    if (mesh.isFaceVertex[i]) {
+                        facePts[fp++] = sx[i]; facePts[fp++] = sy[i]
+                    } else {
+                        shellPts[sp++] = sx[i]; shellPts[sp++] = sy[i]
+                    }
+                }
+                i += step
+            }
+            densePointPaint.color = Color.argb(180, 110, 150, 255)
+            if (sp > 0) canvas.drawPoints(shellPts, 0, sp, densePointPaint)
+            densePointPaint.color = Color.argb(235, 0, 240, 255)
+            if (fp > 0) canvas.drawPoints(facePts, 0, fp, densePointPaint)
+            return
+        }
+
+        val tris = mesh.triangles
+        val nTris = tris.size / 3
+        val visTri = IntArray(nTris)
+        val visBucket = IntArray(nTris)
+        val visLit = FloatArray(nTris)
+        val visAvgZ = FloatArray(nTris)
+        val bucketCounts = IntArray(256)
+        var visCount = 0
+
+        // Studio key light (slightly top-right-front in Y-up space)
+        val lx = 0.28f; val ly = 0.36f; val lz = 0.89f
+        val cullBack = mesh.fullHead
+
+        for (ti in 0 until nTris) {
+            val base = ti * 3
+            val a = tris[base]; val b = tris[base + 1]; val c = tris[base + 2]
+            val ux = rx[b] - rx[a]; val uy = ry[b] - ry[a]; val uz = rz[b] - rz[a]
+            val wx = rx[c] - rx[a]; val wy = ry[c] - ry[a]; val wz = rz[c] - rz[a]
+            var nx = uy * wz - uz * wy
+            var ny = uz * wx - ux * wz
+            var nz = ux * wy - uy * wx
+
+            if (cullBack && nz < -0.00005f) continue
+
+            val nLen = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-6f)
+            nx /= nLen; ny /= nLen; nz /= nLen
+            val ndotl = if (cullBack) {
+                (nx * lx + ny * ly + nz * lz).coerceIn(0.18f, 1.0f)
+            } else {
+                abs(nx * lx + ny * ly + nz * lz).coerceIn(0.18f, 1.0f)
+            }
+
+            val az = (rz[a] + rz[b] + rz[c]) * 0.3333f
+            val bkt = (((az - minZ) / zRange) * 255f).toInt().coerceIn(0, 255)
+            bucketCounts[bkt]++
+
+            visTri[visCount] = ti
+            visBucket[visCount] = bkt
+            visLit[visCount] = ndotl
+            visAvgZ[visCount] = az
+            visCount++
+        }
+
+        if (visCount == 0) return
+
+        // O(N) counting sort back-to-front (bucket 0 = farthest, bucket 255 = closest)
+        val bucketOffsets = IntArray(256)
+        var acc = 0
+        for (b in 0 until 256) {
+            bucketOffsets[b] = acc
+            acc += bucketCounts[b]
+        }
+        val sortedIdx = IntArray(visCount)
+        for (k in 0 until visCount) {
+            val bkt = visBucket[k]
+            sortedIdx[bucketOffsets[bkt]++] = k
+        }
+
+        // Allocate reusable GPU batch arrays once
+        val vBuf = batchVerts ?: FloatArray(batchTris * 6).also { batchVerts = it }
+        val tBuf = batchTexs ?: FloatArray(batchTris * 6).also { batchTexs = it }
+        val cBuf = batchColors ?: IntArray(batchTris * 3).also { batchColors = it }
+
+        val usePhotoTex = renderStyle == "photo" && mesh.texture != null
+        val isWire = renderStyle == "wireframe"
+
+        if (usePhotoTex) {
+            val tex = mesh.texture!!
+            if (cachedShaderMeshId != mesh.id || cachedBitmapShader == null) {
+                cachedBitmapShader = BitmapShader(tex, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                cachedShaderMeshId = mesh.id
+            }
+            denseTriPaint.shader = cachedBitmapShader
+        } else {
+            denseTriPaint.shader = null
+        }
+
+        val texW = mesh.texture?.width?.toFloat() ?: 1f
+        val texH = mesh.texture?.height?.toFloat() ?: 1f
+        val mvu = mesh.vu; val mvv = mesh.vv
+        val isFace = mesh.isFaceVertex
+
+        var bTris = 0
+        fun flushBatch() {
+            if (bTris == 0) return
+            canvas.drawVertices(
+                Canvas.VertexMode.TRIANGLES,
+                bTris * 6,
+                vBuf,
+                0,
+                if (usePhotoTex) tBuf else null,
+                0,
+                cBuf,
+                0,
+                null,
+                0,
+                0,
+                denseTriPaint,
+            )
+            bTris = 0
+        }
+
+        for (sIdx in 0 until visCount) {
+            val k = sortedIdx[sIdx]
+            val ti = visTri[k]
+            val base = ti * 3
+            val a = tris[base]; val b = tris[base + 1]; val c = tris[base + 2]
+            val ndotl = visLit[k]
+
+            val vp = bTris * 6
+            vBuf[vp] = sx[a]; vBuf[vp + 1] = sy[a]
+            vBuf[vp + 2] = sx[b]; vBuf[vp + 3] = sy[b]
+            vBuf[vp + 4] = sx[c]; vBuf[vp + 5] = sy[c]
+
+            val col = when {
+                usePhotoTex -> {
+                    tBuf[vp] = mvu[a] * texW; tBuf[vp + 1] = mvv[a] * texH
+                    tBuf[vp + 2] = mvu[b] * texW; tBuf[vp + 3] = mvv[b] * texH
+                    tBuf[vp + 4] = mvu[c] * texW; tBuf[vp + 5] = mvv[c] * texH
+                    val shade = (255f * (0.52f + 0.52f * ndotl)).toInt().coerceIn(0, 255)
+                    Color.rgb(shade, shade, shade)
+                }
+                isWire -> {
+                    // Subtle dark core occlusion pass so back edges never clutter wireframe
+                    val v = (14 + 26 * ndotl).toInt().coerceIn(0, 255)
+                    Color.rgb(v / 2, v, (v * 1.4f).toInt().coerceAtMost(255))
+                }
+                else -> {
+                    // Sculpted 3D Clay / Neon Depth Relief (highlights every nostril, eyelid, cheekbone)
+                    val depthT = ((visAvgZ[k] - minZ) / zRange).coerceIn(0f, 1f)
+                    val spec = ndotl.pow(10f) * 55f
+                    if (isFace[a]) {
+                        val r = ((28f + depthT * 38f) * ndotl + spec).toInt().coerceIn(0, 255)
+                        val g = ((128f + depthT * 118f) * ndotl + spec).toInt().coerceIn(0, 255)
+                        val bl = ((188f + depthT * 65f) * ndotl + spec).toInt().coerceIn(0, 255)
+                        Color.rgb(r, g, bl)
+                    } else {
+                        val r = ((32f + depthT * 32f) * ndotl + spec * 0.5f).toInt().coerceIn(0, 255)
+                        val g = ((56f + depthT * 68f) * ndotl + spec * 0.5f).toInt().coerceIn(0, 255)
+                        val bl = ((132f + depthT * 88f) * ndotl + spec * 0.5f).toInt().coerceIn(0, 255)
+                        Color.rgb(r, g, bl)
+                    }
+                }
+            }
+
+            val cp = bTris * 3
+            cBuf[cp] = col; cBuf[cp + 1] = col; cBuf[cp + 2] = col
+            bTris++
+            if (bTris >= batchTris) flushBatch()
+        }
+        flushBatch()
+
+        // Overlay crisp wireframe mesh lines on top of dark occlusion silhouette in wireframe mode
+        if (isWire) {
+            val wireSegs = FloatArray(min(visCount, 24000) * 8)
+            var wn = 0
+            val stride = if (visCount > 24000) 3 else 2
+            var sIdx = 0
+            while (sIdx < visCount && wn + 8 <= wireSegs.size) {
+                val ti = visTri[sortedIdx[sIdx]]
+                val base = ti * 3
+                val a = tris[base]; val b = tris[base + 1]; val c = tris[base + 2]
+                wireSegs[wn++] = sx[a]; wireSegs[wn++] = sy[a]; wireSegs[wn++] = sx[b]; wireSegs[wn++] = sy[b]
+                wireSegs[wn++] = sx[b]; wireSegs[wn++] = sy[b]; wireSegs[wn++] = sx[c]; wireSegs[wn++] = sy[c]
+                sIdx += stride
+            }
+            if (wn > 0) canvas.drawLines(wireSegs, 0, wn, denseWirePaint)
         }
     }
 

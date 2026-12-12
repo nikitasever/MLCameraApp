@@ -14,6 +14,7 @@ export interface FaceMesh3DCanvasProps extends ViewProps {
   frameWidth?: number;
   frameHeight?: number;
   autoRotate?: boolean;
+  denseMeshId?: string | null;
 }
 
 const FaceMesh3DCanvas = requireNativeComponent<FaceMesh3DCanvasProps>('MLFaceMesh3DView');
