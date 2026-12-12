@@ -1,0 +1,325 @@
+package com.mlcameraapptemp
+
+import android.content.ContentValues
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.exifinterface.media.ExifInterface
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.util.Locale
+import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.asin
+import kotlin.math.atan2
+import kotlin.math.sqrt
+
+/**
+ * MediaPipe 478-point 3D Face Mesh + 52 ARKit Blendshapes + 3D Facial Geometry + Wavefront .OBJ export.
+ */
+class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
+    ReactContextBaseJavaModule(reactContext) {
+
+    private val executor = Executors.newSingleThreadExecutor()
+
+    private val landmarker: FaceLandmarker by lazy {
+        val baseOptions = BaseOptions.builder()
+            .setModelAssetPath("face_landmarker.task")
+            .build()
+        val options = FaceLandmarker.FaceLandmarkerOptions.builder()
+            .setBaseOptions(baseOptions)
+            .setRunningMode(RunningMode.IMAGE)
+            .setNumFaces(1)
+            .setMinFaceDetectionConfidence(0.45f)
+            .setMinFacePresenceConfidence(0.45f)
+            .setOutputFaceBlendshapes(true)
+            .setOutputFacialTransformationMatrixes(true)
+            .build()
+        FaceLandmarker.createFromOptions(reactContext, options)
+    }
+
+    override fun getName() = "MLFaceMesh3D"
+
+    @ReactMethod
+    fun analyzeFace3D(uriString: String, promise: Promise) {
+        executor.execute {
+            try {
+                promise.resolve(runAnalyze(uriString))
+            } catch (e: Throwable) {
+                promise.reject("E_MESH3D", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun exportObj(landmarks: ReadableArray, aspectRatio: Double, promise: Promise) {
+        executor.execute {
+            try {
+                promise.resolve(runExportObj(landmarks, aspectRatio))
+            } catch (e: Throwable) {
+                promise.reject("E_EXPORT_OBJ", e.message, e)
+            }
+        }
+    }
+
+    private fun openStream(uriString: String): InputStream {
+        return if (uriString.startsWith("content://")) {
+            reactContext.contentResolver.openInputStream(Uri.parse(uriString))
+                ?: throw IllegalStateException("Cannot open URI: $uriString")
+        } else {
+            FileInputStream(uriString.removePrefix("file://"))
+        }
+    }
+
+    private fun decodeUpright(uriString: String, maxDim: Int): Bitmap {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        openStream(uriString).use { BitmapFactory.decodeStream(it, null, bounds) }
+        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Cannot decode image" }
+
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxDim) sample *= 2
+        val raw = openStream(uriString).use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+        } ?: throw IllegalStateException("Cannot decode image")
+
+        val orientation = try {
+            openStream(uriString).use { stream ->
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+                )
+            }
+        } catch (_: Throwable) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                matrix.setRotate(180f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.setRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.setRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(270f)
+        }
+
+        val upright = if (matrix.isIdentity) {
+            raw
+        } else {
+            val transformed = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+            if (transformed !== raw) raw.recycle()
+            transformed
+        }
+
+        // MediaPipe BitmapImageBuilder requires ARGB_8888
+        return if (upright.config == Bitmap.Config.ARGB_8888) {
+            upright
+        } else {
+            val copy = upright.copy(Bitmap.Config.ARGB_8888, false)
+            upright.recycle()
+            copy
+        }
+    }
+
+    private fun runAnalyze(uriString: String): com.facebook.react.bridge.WritableMap? {
+        val bitmap = decodeUpright(uriString, 960)
+        try {
+            val mpImage = BitmapImageBuilder(bitmap).build()
+            val result = landmarker.detect(mpImage)
+            val allFaces = result.faceLandmarks()
+            if (allFaces.isEmpty()) return null
+
+            val lms = allFaces[0]
+            val out = Arguments.createMap()
+            out.putInt("imageWidth", bitmap.width)
+            out.putInt("imageHeight", bitmap.height)
+            out.putInt("landmarkCount", lms.size)
+
+            val flat = Arguments.createArray()
+            for (lm in lms) {
+                flat.pushDouble(lm.x().toDouble())
+                flat.pushDouble(lm.y().toDouble())
+                flat.pushDouble(lm.z().toDouble())
+            }
+            out.putArray("landmarks", flat)
+
+            // 52 ARKit-compatible facial muscle blendshapes
+            val blendMap = Arguments.createMap()
+            val bsOpt = result.faceBlendshapes()
+            if (bsOpt.isPresent && bsOpt.get().isNotEmpty()) {
+                for (cat in bsOpt.get()[0]) {
+                    val name = cat.categoryName()
+                    if (name.isNotEmpty() && name != "_neutral") {
+                        blendMap.putDouble(name, cat.score().toDouble())
+                    }
+                }
+            }
+            out.putMap("blendshapes", blendMap)
+
+            // 3D Head Pose from 4x4 transformation matrix (column-major / OpenGL convention)
+            val poseMap = Arguments.createMap()
+            val matOpt = result.facialTransformationMatrixes()
+            if (matOpt.isPresent && matOpt.get().isNotEmpty()) {
+                val m = matOpt.get()[0]
+                if (m.size >= 16) {
+                    val matArr = Arguments.createArray()
+                    for (v in m) matArr.pushDouble(v.toDouble())
+                    out.putArray("matrix", matArr)
+
+                    // Extract Euler angles (degrees) from 4x4 rotation matrix
+                    val r00 = m[0].toDouble()
+                    val r10 = m[1].toDouble()
+                    val r20 = m[2].toDouble()
+                    val r21 = m[6].toDouble()
+                    val r22 = m[10].toDouble()
+                    val pitch = Math.toDegrees(atan2(r21, r22))
+                    val yaw = Math.toDegrees(asin((-r20).coerceIn(-1.0, 1.0)))
+                    val roll = Math.toDegrees(atan2(r10, r00))
+                    poseMap.putDouble("yaw", yaw)
+                    poseMap.putDouble("pitch", pitch)
+                    poseMap.putDouble("roll", roll)
+                }
+            }
+            out.putMap("pose", poseMap)
+
+            // Individual 3D facial geometry measurements (aspect-corrected)
+            if (lms.size >= 478) {
+                val aspect = bitmap.height.toDouble() / bitmap.width.toDouble()
+                fun dist3D(i: Int, j: Int): Double {
+                    val a = lms[i]
+                    val b = lms[j]
+                    val dx = (a.x() - b.x()).toDouble()
+                    val dy = (a.y() - b.y()).toDouble() * aspect
+                    val dz = (a.z() - b.z()).toDouble()
+                    return sqrt(dx * dx + dy * dy + dz * dz)
+                }
+
+                val faceWidth = dist3D(234, 454).coerceAtLeast(1e-4)
+                val faceHeight = dist3D(10, 152).coerceAtLeast(1e-4)
+                val geom = Arguments.createMap()
+                geom.putDouble("faceRatio", faceHeight / faceWidth)
+                geom.putDouble("eyeWidthL", dist3D(33, 133) / faceWidth)
+                geom.putDouble("eyeWidthR", dist3D(362, 263) / faceWidth)
+                geom.putDouble("eyeOpenL", dist3D(159, 145) / dist3D(33, 133).coerceAtLeast(1e-4))
+                geom.putDouble("eyeOpenR", dist3D(386, 374) / dist3D(362, 263).coerceAtLeast(1e-4))
+                geom.putDouble("ipdRatio", dist3D(468, 473) / faceWidth)
+                geom.putDouble("noseLength", dist3D(168, 2) / faceHeight)
+                geom.putDouble("noseWidth", dist3D(129, 358) / faceWidth)
+                // 3D depth protrusion of nose tip (#1) relative to cheek midpoint (#234, #454)
+                val cheekZ = (lms[234].z() + lms[454].z()) / 2.0
+                geom.putDouble("noseDepth", abs(cheekZ - lms[1].z()) / faceWidth)
+                geom.putDouble("mouthWidth", dist3D(61, 291) / faceWidth)
+                geom.putDouble("mouthOpen", dist3D(13, 14) / dist3D(61, 291).coerceAtLeast(1e-4))
+                geom.putDouble("jawWidth", dist3D(172, 397) / faceWidth)
+                out.putMap("geometry", geom)
+            }
+
+            return out
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun runExportObj(
+        landmarks: ReadableArray,
+        aspectRatio: Double,
+    ): com.facebook.react.bridge.WritableMap {
+        val count = landmarks.size() / 3
+        require(count >= 468) { "Need at least 468 3D landmarks to export .OBJ" }
+
+        // Compute face center so the exported 3D model is centered at origin (0, 0, 0)
+        var cx = 0.0
+        var cy = 0.0
+        var cz = 0.0
+        for (i in 0 until count) {
+            cx += landmarks.getDouble(i * 3)
+            cy += landmarks.getDouble(i * 3 + 1)
+            cz += landmarks.getDouble(i * 3 + 2)
+        }
+        cx /= count
+        cy /= count
+        cz /= count
+
+        val sb = StringBuilder(65536)
+        sb.append("# ML Camera 3D Face Mesh (MediaPipe 478 3D Landmarks)\n")
+        sb.append("o FaceMesh3D\n")
+
+        // Y-up, Z-forward normalized coordinates in real proportions
+        val scale = 2.0
+        for (i in 0 until count) {
+            val x = (landmarks.getDouble(i * 3) - cx) * scale
+            val y = -(landmarks.getDouble(i * 3 + 1) - cy) * aspectRatio * scale
+            val z = -(landmarks.getDouble(i * 3 + 2) - cz) * scale
+            sb.append(String.format(Locale.US, "v %.5f %.5f %.5f\n", x, y, z))
+        }
+
+        // Reconstruct triangles from FACE_LANDMARKS_TESSELATION adjacency graph
+        val triangles = FaceMeshTopology.triangles
+        for (t in triangles) {
+            if (t[0] < count && t[1] < count && t[2] < count) {
+                sb.append("f ").append(t[0] + 1).append(' ').append(t[1] + 1).append(' ').append(t[2] + 1).append('\n')
+            }
+        }
+
+        val fileName = "MLCamera_Face3D_${System.currentTimeMillis()}.obj"
+        val bytes = sb.toString().toByteArray(Charsets.UTF_8)
+        var savedUri = ""
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = reactContext.contentResolver
+            val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            if (itemUri != null) {
+                resolver.openOutputStream(itemUri)?.use { it.write(bytes) }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(itemUri, values, null, null)
+                savedUri = itemUri.toString()
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            dlDir.mkdirs()
+            val outFile = File(dlDir, fileName)
+            FileOutputStream(outFile).use { it.write(bytes) }
+            savedUri = "file://${outFile.absolutePath}"
+        }
+
+        val res = Arguments.createMap()
+        res.putString("fileName", fileName)
+        res.putString("uri", savedUri)
+        res.putInt("vertexCount", count)
+        res.putInt("triangleCount", triangles.size)
+        return res
+    }
+}

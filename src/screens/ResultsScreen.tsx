@@ -14,9 +14,12 @@ import { useRoute } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { launchImageLibrary } from 'react-native-image-picker';
 import DetectionOverlay from '../components/DetectionOverlay';
+import FaceMesh3DCanvas from '../components/FaceMesh3DCanvas';
+import Face3DStudioModal from '../components/Face3DStudioModal';
 import { detectObjects } from '../ml/ObjectDetector';
 import { recognizeText } from '../ml/TextRecognizer';
 import { detectFaces } from '../ml/FaceDetector';
+import { analyzeFace3D, topActiveBlendshapes } from '../ml/FaceMesh3D';
 import { useAppSettings } from '../context/SettingsContext';
 import { useHistory } from '../context/HistoryContext';
 import {
@@ -38,13 +41,15 @@ import {
 type ListRow =
   | { kind: 'object'; id: string; item: DetectedObject }
   | { kind: 'text'; id: string; item: DetectedText }
-  | { kind: 'face'; id: string; item: DetectedFace };
+  | { kind: 'face'; id: string; item: DetectedFace }
+  | { kind: 'muscle'; id: string; label: string; score: number };
 
 const MODES: { key: DetectionMode; label: string; color: string }[] = [
   { key: 'smart', label: 'All', color: DETECTION_COLORS.smart },
   { key: 'objects', label: 'Objects', color: DETECTION_COLORS.objects },
   { key: 'text', label: 'OCR', color: DETECTION_COLORS.text },
   { key: 'faces', label: 'Faces', color: DETECTION_COLORS.faces },
+  { key: 'mesh3d', label: '3D', color: DETECTION_COLORS.mesh3d },
 ];
 
 const ResultsScreen: React.FC = () => {
@@ -62,6 +67,7 @@ const ResultsScreen: React.FC = () => {
   const [censoring, setCensoring] = useState(false);
   const [censorStyle, setCensorStyle] = useState<'blur' | 'pixel'>('blur');
   const [showBoxes, setShowBoxes] = useState(true);
+  const [studioOpen, setStudioOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -91,6 +97,9 @@ const ResultsScreen: React.FC = () => {
         } else if (targetMode === 'faces') {
           const items = await detectFaces(uri);
           res = { mode: 'faces', items };
+        } else if (targetMode === 'mesh3d') {
+          const mesh = await analyzeFace3D(uri);
+          res = { mode: 'mesh3d', mesh };
         } else {
           const [objects, texts, faces] = await Promise.all([
             detectObjects(uri, confidenceThreshold, maxResults).catch(() => []),
@@ -145,6 +154,15 @@ const ResultsScreen: React.FC = () => {
     }
     if (detection.mode === 'faces') {
       return detection.items.map((item) => ({ kind: 'face', id: item.id, item }));
+    }
+    if (detection.mode === 'mesh3d') {
+      if (!detection.mesh) return [];
+      return topActiveBlendshapes(detection.mesh.blendshapes, 12, 0.05).map((m) => ({
+        kind: 'muscle',
+        id: m.key,
+        label: m.label,
+        score: m.score,
+      }));
     }
     return [
       ...detection.texts.map((item): ListRow => ({ kind: 'text', id: item.id, item })),
@@ -271,6 +289,16 @@ const ResultsScreen: React.FC = () => {
         </TouchableOpacity>
       );
     }
+    if (row.kind === 'muscle') {
+      const pct = Math.round(row.score * 100);
+      return (
+        <View style={styles.resultItem}>
+          <Text style={[styles.resultLabel, { color: DETECTION_COLORS.mesh3d }]}>Muscle</Text>
+          <Text style={styles.resultValue}>{row.label}</Text>
+          <Text style={[styles.copyHint, { color: '#00F0FF', fontSize: 13 }]}>{pct}%</Text>
+        </View>
+      );
+    }
     const face = row.item;
     const headline: string[] = [];
     if (face.estimatedGender) {
@@ -392,7 +420,19 @@ const ResultsScreen: React.FC = () => {
               style={StyleSheet.absoluteFill}
               resizeMode="contain"
             />
-            {showBoxes && detection && (
+            {showBoxes && detection && detection.mode === 'mesh3d' && detection.mesh && (
+              <View style={StyleSheet.absoluteFill} pointerEvents="none">
+                <FaceMesh3DCanvas
+                  style={StyleSheet.absoluteFill}
+                  landmarks={detection.mesh.landmarks}
+                  mode="overlay"
+                  fitMode="contain"
+                  frameWidth={detection.mesh.imageWidth}
+                  frameHeight={detection.mesh.imageHeight}
+                />
+              </View>
+            )}
+            {showBoxes && detection && detection.mode !== 'mesh3d' && (
               <DetectionOverlay
                 results={detection}
                 frameWidth={imageDims.width}
@@ -405,6 +445,17 @@ const ResultsScreen: React.FC = () => {
               />
             )}
           </View>
+
+          {detection?.mode === 'mesh3d' && detection.mesh && (
+            <TouchableOpacity
+              style={styles.openStudioBtn}
+              onPress={() => setStudioOpen(true)}
+            >
+              <Text style={styles.openStudioText}>
+                Open 3D Face Studio (360° + 52 Muscles + .OBJ)
+              </Text>
+            </TouchableOpacity>
+          )}
 
           {/* Action bar: Privacy Blur + style toggle + Boxes toggle + Copy All */}
           <View style={styles.toolsRow}>
@@ -471,6 +522,12 @@ const ResultsScreen: React.FC = () => {
           <Text style={styles.toastText}>{toast}</Text>
         </View>
       )}
+
+      <Face3DStudioModal
+        visible={studioOpen}
+        mesh={detection?.mode === 'mesh3d' ? detection.mesh : null}
+        onClose={() => setStudioOpen(false)}
+      />
     </View>
   );
 };
@@ -553,6 +610,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 8,
     marginBottom: 10,
+  },
+  openStudioBtn: {
+    backgroundColor: '#00F0FF',
+    paddingVertical: 11,
+    borderRadius: 10,
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  openStudioText: {
+    color: '#000',
+    fontSize: 13,
+    fontWeight: '900',
   },
   blurButton: {
     flex: 1,

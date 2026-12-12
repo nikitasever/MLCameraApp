@@ -10,8 +10,11 @@ class ObjectDetectionPackage : ReactPackage {
         listOf(
             ObjectDetectionModule(reactContext),
             ImageToolsModule(reactContext),
+            FaceMesh3DModule(reactContext),
         )
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
-        emptyList()
+        listOf(
+            FaceMesh3DViewManager(),
+        )
 }

@@ -6,6 +6,7 @@ import {
 import { detectObjects } from '../ml/ObjectDetector';
 import { recognizeText } from '../ml/TextRecognizer';
 import { detectFaces } from '../ml/FaceDetector';
+import { analyzeFace3D } from '../ml/FaceMesh3D';
 import { deleteTempPhoto } from '../utils/CacheManager';
 import { useAppSettings } from '../context/SettingsContext';
 import { useHistory } from '../context/HistoryContext';
@@ -78,6 +79,8 @@ export function useDetection(): UseDetectionReturn {
           next = { mode: 'text', items };
         } else if (requestedMode === 'faces') {
           next = { mode: 'faces', items: await detectFaces(imageUri) };
+        } else if (requestedMode === 'mesh3d') {
+          next = { mode: 'mesh3d', mesh: await analyzeFace3D(imageUri) };
         } else {
           const [objects, texts, faces] = await Promise.all([
             detectObjects(imageUri, confidenceThreshold, Math.min(3, maxResults))

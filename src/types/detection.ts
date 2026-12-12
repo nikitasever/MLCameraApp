@@ -29,6 +29,31 @@ export interface FaceContours {
   lowerLip?: Point2D[];
 }
 
+export interface Face3DGeometry {
+  faceRatio: number;
+  eyeWidthL: number;
+  eyeWidthR: number;
+  eyeOpenL: number;
+  eyeOpenR: number;
+  ipdRatio: number;
+  noseLength: number;
+  noseWidth: number;
+  noseDepth: number;
+  mouthWidth: number;
+  mouthOpen: number;
+  jawWidth: number;
+}
+
+export interface FaceMesh3DResult {
+  imageWidth: number;
+  imageHeight: number;
+  landmarkCount: number;
+  landmarks: number[]; // flat [x0, y0, z0, ...] (478 * 3)
+  blendshapes: Record<string, number>;
+  pose?: { yaw?: number; pitch?: number; roll?: number };
+  geometry?: Face3DGeometry;
+}
+
 export interface DetectedObject {
   id: string;
   label: string;
@@ -68,12 +93,13 @@ export interface DetectedFace {
   contours?: FaceContours;
 }
 
-export type DetectionMode = 'objects' | 'text' | 'faces' | 'smart';
+export type DetectionMode = 'objects' | 'text' | 'faces' | 'mesh3d' | 'smart';
 
 export type DetectionResult =
   | { mode: 'objects'; items: DetectedObject[] }
   | { mode: 'text'; items: DetectedText[] }
   | { mode: 'faces'; items: DetectedFace[] }
+  | { mode: 'mesh3d'; mesh: FaceMesh3DResult | null }
   | { mode: 'smart'; objects: DetectedObject[]; texts: DetectedText[]; faces: DetectedFace[] };
 
 export interface DetectionSettings {
@@ -94,6 +120,7 @@ export const DETECTION_COLORS: Record<string, string> = {
   objects: '#00FF88',
   text: '#FFD700',
   faces: '#FF6B9D',
+  mesh3d: '#00F0FF',
   smart: '#00BFFF',
   licensePlate: '#FF4500',
   pupil: '#00F0FF',

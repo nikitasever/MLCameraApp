@@ -341,7 +341,11 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
       ? countVisible(results.objects.map((o) => o.boundingBox)) +
         countVisible(results.texts.map((t) => t.boundingBox)) +
         countVisible(results.faces.map((f) => f.boundingBox))
-      : countVisible(results.items.map((i) => i.boundingBox));
+      : results.mode === 'mesh3d'
+        ? results.mesh
+          ? results.mesh.landmarkCount
+          : 0
+        : countVisible(results.items.map((i) => i.boundingBox));
 
   const renderContent = () => {
     if (results.mode === 'objects') {
@@ -352,6 +356,9 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
     }
     if (results.mode === 'faces') {
       return results.items.map((item) => renderFaceBox(item, DETECTION_COLORS.faces));
+    }
+    if (results.mode === 'mesh3d') {
+      return null; // Rendered by native 60fps FaceMesh3DCanvas
     }
     if (results.mode === 'smart') {
       return (
@@ -378,7 +385,12 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
       {showStats && (
         <View style={[styles.statsContainer, { top: insets.top + 12 }]} pointerEvents="none">
           <Text style={styles.statsText}>
-            {fps > 0 ? `${fps} FPS` : '...'} | {inferenceTime}ms | {visibleCount} found
+            {fps > 0 ? `${fps} FPS` : '...'} | {inferenceTime}ms |{' '}
+            {results.mode === 'mesh3d'
+              ? results.mesh
+                ? `${visibleCount} 3D pts`
+                : 'No face'
+              : `${visibleCount} found`}
           </Text>
         </View>
       )}

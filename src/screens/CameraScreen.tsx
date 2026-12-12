@@ -23,12 +23,15 @@ import {
 } from 'react-native-vision-camera';
 import DetectionOverlay from '../components/DetectionOverlay';
 import ModeSelector from '../components/ModeSelector';
+import FaceMesh3DCanvas from '../components/FaceMesh3DCanvas';
+import Face3DStudioModal from '../components/Face3DStudioModal';
 import { useDetection } from '../hooks/useDetection';
 import { useAppSettings } from '../context/SettingsContext';
 import { useHistory } from '../context/HistoryContext';
 import { deleteTempPhoto } from '../utils/CacheManager';
 import { copyToClipboard, detectActionableLink } from '../utils/ImageTools';
-import { DetectedObject, DetectedText } from '../types/detection';
+import { topActiveBlendshapes } from '../ml/FaceMesh3D';
+import { DetectedObject, DetectedText, FaceMesh3DResult } from '../types/detection';
 
 const SNAPSHOT_INTERVAL_MS = 150;
 
@@ -54,6 +57,7 @@ const CameraScreen: React.FC = () => {
   const [toast, setToast] = useState<ToastState | null>(null);
   const [blinkCount, setBlinkCount] = useState(0);
   const [drowsyAlert, setDrowsyAlert] = useState(false);
+  const [studioMesh, setStudioMesh] = useState<FaceMesh3DResult | null>(null);
   const eyesWereOpenRef = useRef(true);
   const eyesClosedSinceRef = useRef<number | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -86,7 +90,7 @@ const CameraScreen: React.FC = () => {
     { photoAspectRatio: screenRatio },
     { photoResolution: { width: 1280, height: 720 } },
   ]);
-  const isActive = isFocused && appActive && !frozenUri;
+  const isActive = isFocused && appActive && !frozenUri && !studioMesh;
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (st) => setAppActive(st === 'active'));
@@ -275,6 +279,13 @@ const CameraScreen: React.FC = () => {
     return [];
   }, [results]);
 
+  // Live 478-point 3D Face Mesh & top active muscles
+  const activeMesh3D = results?.mode === 'mesh3d' ? results.mesh : null;
+  const topMuscles = useMemo(
+    () => (activeMesh3D ? topActiveBlendshapes(activeMesh3D.blendshapes, 4, 0.10) : []),
+    [activeMesh3D],
+  );
+
   // Primary face for live Biometrics HUD, Blink Counter, and Drowsiness Alert
   const primaryFace = useMemo(() => {
     if (!results) return null;
@@ -397,6 +408,20 @@ const CameraScreen: React.FC = () => {
         />
       )}
 
+      {activeMesh3D && (
+        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+          <FaceMesh3DCanvas
+            style={StyleSheet.absoluteFill}
+            landmarks={activeMesh3D.landmarks}
+            mode="overlay"
+            fitMode="cover"
+            mirror={!useBackCamera && !photoMirrored}
+            frameWidth={activeMesh3D.imageWidth}
+            frameHeight={activeMesh3D.imageHeight}
+          />
+        </View>
+      )}
+
       <DetectionOverlay
         results={results}
         frameWidth={frameSize.width}
@@ -467,6 +492,37 @@ const CameraScreen: React.FC = () => {
                 {toast.link.type === 'url' ? 'OPEN' : toast.link.type === 'phone' ? 'CALL' : 'MAIL'}
               </Text>
             </TouchableOpacity>
+          )}
+        </View>
+      )}
+
+      {/* Live 3D Mesh HUD + Open 3D Studio button */}
+      {mode === 'mesh3d' && activeMesh3D && (
+        <View style={styles.mesh3dHud}>
+          <View style={styles.hudRow}>
+            <Text style={styles.hudCyan}>
+              3D Mesh · {activeMesh3D.landmarkCount} pts
+              {activeMesh3D.pose
+                ? ` · Y${Math.round(activeMesh3D.pose.yaw ?? 0)}° P${Math.round(activeMesh3D.pose.pitch ?? 0)}° R${Math.round(activeMesh3D.pose.roll ?? 0)}°`
+                : ''}
+            </Text>
+            <TouchableOpacity
+              style={styles.studioBtn}
+              onPress={() => setStudioMesh(activeMesh3D)}
+            >
+              <Text style={styles.studioBtnText}>3D STUDIO 360°</Text>
+            </TouchableOpacity>
+          </View>
+          {topMuscles.length > 0 && (
+            <View style={styles.musclePillRow}>
+              {topMuscles.map((m) => (
+                <View key={m.key} style={styles.musclePill}>
+                  <Text style={styles.musclePillText}>
+                    {m.label} {Math.round(m.score * 100)}%
+                  </Text>
+                </View>
+              ))}
+            </View>
           )}
         </View>
       )}
@@ -580,6 +636,11 @@ const CameraScreen: React.FC = () => {
           </TouchableOpacity>
         </View>
       </View>
+      <Face3DStudioModal
+        visible={Boolean(studioMesh)}
+        mesh={studioMesh}
+        onClose={() => setStudioMesh(null)}
+      />
     </View>
   );
 };
@@ -690,6 +751,49 @@ const styles = StyleSheet.create({
   hudGreen: {
     color: '#00FF88',
     fontWeight: '800',
+  },
+  mesh3dHud: {
+    position: 'absolute',
+    bottom: 160,
+    left: 14,
+    right: 14,
+    backgroundColor: 'rgba(8, 12, 28, 0.84)',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(0, 240, 255, 0.45)',
+    gap: 8,
+  },
+  studioBtn: {
+    backgroundColor: '#00F0FF',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  studioBtnText: {
+    color: '#000',
+    fontSize: 11,
+    fontWeight: '900',
+    letterSpacing: 0.4,
+  },
+  musclePillRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  musclePill: {
+    backgroundColor: 'rgba(0, 240, 255, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(0, 240, 255, 0.35)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  musclePillText: {
+    color: '#FFF',
+    fontSize: 11,
+    fontWeight: '700',
   },
   toolChipText: {
     color: '#FFF',

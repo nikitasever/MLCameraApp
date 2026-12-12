@@ -12,6 +12,7 @@ const MODES: { key: DetectionMode; label: string }[] = [
   { key: 'objects', label: 'Objects' },
   { key: 'text', label: 'Text' },
   { key: 'faces', label: 'Faces' },
+  { key: 'mesh3d', label: '3D Mesh' },
 ];
 
 const ModeSelector: React.FC<ModeSelectorProps> = ({

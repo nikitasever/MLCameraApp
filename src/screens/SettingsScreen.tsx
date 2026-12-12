@@ -92,6 +92,7 @@ const SettingsScreen: React.FC = () => {
         <InfoRow label="Object Detection" value="ML Kit Object Detection + Labeling" />
         <InfoRow label="Text Recognition" value="ML Kit OCR" />
         <InfoRow label="Face & Contours" value="ML Kit Face (Accurate)" />
+        <InfoRow label="3D Face Mesh" value="MediaPipe 478 pts + 52 muscles" />
         <InfoRow label="Age & Gender" value="TFLite CNN (UTKFace)" />
         <InfoRow label="Pupils & Gaze" value="On-device Iris CV" />
         <InfoRow label="License Plates" value="Pattern matching" />
