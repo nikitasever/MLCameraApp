@@ -14,10 +14,6 @@ cd MLCameraApp
 # Install dependencies
 npm install
 
-# Download TFLite model
-# Place ssd_mobilenet_v2.tflite into assets/models/ssd_mobilenet.tflite
-# Download from: https://tfhub.dev/tensorflow/lite-model/ssd_mobilenet_v1/1/metadata/2
-
 # Android
 npx react-native run-android
 
@@ -26,19 +22,15 @@ cd ios && pod install && cd ..
 npx react-native run-ios
 ```
 
-## Additional dependencies to install manually
-
-```bash
-npm install react-native-image-picker @react-native-community/slider
-```
-
-## Model Setup
-The app expects a TFLite model at `assets/models/ssd_mobilenet.tflite`.
-You can download a pre-trained SSD MobileNet model from TensorFlow Hub.
+## Notes
+- The JS bundle is embedded into every APK (including debug), so the app starts without Metro.
+  For live-reload development set `debuggableVariants` back to the default in `android/app/build.gradle`
+  and run `npm start` + `adb reverse tcp:8081 tcp:8081`.
+- Type check: `npm run typecheck`.
 
 ## Architecture
-- **Camera**: react-native-vision-camera v4 with frame processors
-- **Object Detection**: TensorFlow Lite (SSD MobileNet, 80 COCO categories)
+- **Camera**: react-native-vision-camera v4 (periodic silent snapshots → ML Kit)
+- **Scene/Object labels**: Google ML Kit Image Labeling (on-device)
 - **Text Recognition**: Google ML Kit OCR (on-device)
 - **Face Detection**: Google ML Kit Face Detection (on-device)
 - All ML runs entirely on-device — no internet required

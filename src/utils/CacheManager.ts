@@ -1,27 +1,13 @@
-let cleanupTimer: ReturnType<typeof setInterval> | null = null;
+import RNFS from 'react-native-fs';
 
-/**
- * Delete a single temp photo after processing.
- * Uses fetch with file:// URI to trigger garbage collection hint.
- */
-export function deleteTempPhoto(uri: string): void {
-  // We simply let the OS handle temp file cleanup
-  // The key optimization is not holding references to old URIs
-}
-
-/**
- * Start periodic cache cleanup - placeholder for memory management
- */
-export function startCacheCleanup(): void {
-  // No-op: temp files are managed by the OS
-}
-
-/**
- * Stop periodic cache cleanup
- */
-export function stopCacheCleanup(): void {
-  if (cleanupTimer) {
-    clearInterval(cleanupTimer);
-    cleanupTimer = null;
+/** Delete a temporary photo (file:// URI or plain path). Never throws. */
+export async function deleteTempPhoto(uri: string): Promise<void> {
+  try {
+    const path = uri.replace(/^file:\/\//, '');
+    if (await RNFS.exists(path)) {
+      await RNFS.unlink(path);
+    }
+  } catch {
+    // best effort
   }
 }

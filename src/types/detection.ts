@@ -29,8 +29,6 @@ export interface DetectedFace {
   headEulerAngleX?: number;
   headEulerAngleY?: number;
   headEulerAngleZ?: number;
-  estimatedAge?: string;
-  estimatedGender?: string;
 }
 
 export type DetectionMode = 'objects' | 'text' | 'faces' | 'smart';

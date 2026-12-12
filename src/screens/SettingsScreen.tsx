@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   View,
   Text,
@@ -7,18 +7,18 @@ import {
   ScrollView,
 } from 'react-native';
 import Slider from '@react-native-community/slider';
-import { DetectionMode, DETECTION_COLORS } from '../types/detection';
+import { DETECTION_COLORS } from '../types/detection';
+import { useAppSettings } from '../context/SettingsContext';
 
-interface SettingsScreenProps {
-  confidenceThreshold?: number;
-  onConfidenceChange?: (value: number) => void;
-}
-
-const SettingsScreen: React.FC<SettingsScreenProps> = () => {
-  const [confidence, setConfidence] = useState(0.5);
-  const [maxResults, setMaxResults] = useState(10);
-  const [showFps, setShowFps] = useState(true);
-  const [enableTracking, setEnableTracking] = useState(true);
+const SettingsScreen: React.FC = () => {
+  const {
+    confidenceThreshold: confidence,
+    maxResults,
+    showStats,
+    setConfidenceThreshold: setConfidence,
+    setMaxResults,
+    setShowStats,
+  } = useAppSettings();
 
   return (
     <ScrollView style={styles.container}>
@@ -54,7 +54,7 @@ const SettingsScreen: React.FC<SettingsScreenProps> = () => {
             maximumValue={30}
             step={1}
             value={maxResults}
-            onValueChange={setMaxResults}
+            onValueChange={(v) => setMaxResults(Math.round(v))}
             minimumTrackTintColor="#FFD700"
             maximumTrackTintColor="rgba(255,255,255,0.2)"
             thumbTintColor="#FFD700"
@@ -66,20 +66,10 @@ const SettingsScreen: React.FC<SettingsScreenProps> = () => {
         <Text style={styles.sectionTitle}>Display</Text>
 
         <View style={styles.switchRow}>
-          <Text style={styles.label}>Show FPS Counter</Text>
+          <Text style={styles.label}>Show Stats (FPS / time)</Text>
           <Switch
-            value={showFps}
-            onValueChange={setShowFps}
-            trackColor={{ true: '#00FF88', false: 'rgba(255,255,255,0.2)' }}
-            thumbColor="#FFF"
-          />
-        </View>
-
-        <View style={styles.switchRow}>
-          <Text style={styles.label}>Object Tracking</Text>
-          <Switch
-            value={enableTracking}
-            onValueChange={setEnableTracking}
+            value={showStats}
+            onValueChange={setShowStats}
             trackColor={{ true: '#00FF88', false: 'rgba(255,255,255,0.2)' }}
             thumbColor="#FFF"
           />
@@ -92,7 +82,6 @@ const SettingsScreen: React.FC<SettingsScreenProps> = () => {
         <InfoRow label="Text Recognition" value="ML Kit OCR" />
         <InfoRow label="Face Detection" value="ML Kit Face" />
         <InfoRow label="License Plates" value="Pattern matching" />
-        <InfoRow label="Age/Gender" value="Heuristic (face geometry)" />
         <InfoRow label="Runtime" value="On-device (no internet)" />
       </View>
 
@@ -112,7 +101,7 @@ const SettingsScreen: React.FC<SettingsScreenProps> = () => {
         </View>
         <View style={styles.modeInfo}>
           <View style={[styles.dot, { backgroundColor: DETECTION_COLORS.faces }]} />
-          <Text style={styles.label}>Faces — gender, age, expression</Text>
+          <Text style={styles.label}>Faces — smile, eyes, head pose</Text>
         </View>
       </View>
     </ScrollView>

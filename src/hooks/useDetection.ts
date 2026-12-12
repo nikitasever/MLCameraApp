@@ -2,41 +2,47 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import {
   DetectionMode,
   DetectionResult,
-  DetectionSettings,
-  DEFAULT_SETTINGS,
 } from '../types/detection';
 import { detectObjects } from '../ml/ObjectDetector';
 import { recognizeText } from '../ml/TextRecognizer';
 import { detectFaces } from '../ml/FaceDetector';
-import { deleteTempPhoto, startCacheCleanup, stopCacheCleanup } from '../utils/CacheManager';
+import { deleteTempPhoto } from '../utils/CacheManager';
+import { useAppSettings } from '../context/SettingsContext';
 
 interface UseDetectionReturn {
   results: DetectionResult | null;
-  settings: DetectionSettings;
-  isModelLoaded: boolean;
+  mode: DetectionMode;
+  useBackCamera: boolean;
   inferenceTime: number;
   fps: number;
   setMode: (mode: DetectionMode) => void;
-  setConfidenceThreshold: (threshold: number) => void;
-  setMaxResults: (max: number) => void;
   toggleCamera: () => void;
-  processImage: (imageUri: string, imageHeight?: number) => Promise<void>;
+  /** True while a previous image is still being processed (caller should skip capture). */
+  isBusy: () => boolean;
+  processImage: (imageUri: string) => Promise<void>;
 }
 
 export function useDetection(): UseDetectionReturn {
+  const { confidenceThreshold, maxResults } = useAppSettings();
   const [results, setResults] = useState<DetectionResult | null>(null);
-  const [settings, setSettings] = useState<DetectionSettings>(DEFAULT_SETTINGS);
+  const [mode, setModeState] = useState<DetectionMode>('smart');
+  const [useBackCamera, setUseBackCamera] = useState(true);
   const [inferenceTime, setInferenceTime] = useState(0);
   const [fps, setFps] = useState(0);
 
   const frameCountRef = useRef(0);
   const lastFpsUpdateRef = useRef(Date.now());
   const isProcessingRef = useRef(false);
+  const mountedRef = useRef(true);
+  // Detection results are tied to the mode they were produced in; drop stale ones.
+  const modeRef = useRef<DetectionMode>(mode);
+  modeRef.current = mode;
 
-  // Start/stop cache cleanup
   useEffect(() => {
-    startCacheCleanup();
-    return () => stopCacheCleanup();
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   const updateFps = useCallback(() => {
@@ -51,84 +57,76 @@ export function useDetection(): UseDetectionReturn {
   }, []);
 
   const processImage = useCallback(
-    async (imageUri: string, imageHeight: number = 1080) => {
-      if (isProcessingRef.current) return;
+    async (imageUri: string) => {
+      if (isProcessingRef.current) {
+        deleteTempPhoto(imageUri);
+        return;
+      }
       isProcessingRef.current = true;
-
-      console.log('processImage called, mode:', settings.mode, 'uri:', imageUri.substring(0, 50));
-      const start = performance.now();
+      const requestedMode = modeRef.current;
+      const start = Date.now();
 
       try {
-        if (settings.mode === 'objects') {
-          const items = await detectObjects(
-            imageUri,
-            settings.confidenceThreshold,
-            settings.maxResults,
-          );
-          setResults({ mode: 'objects', items });
-        } else if (settings.mode === 'text') {
-          const items = await recognizeText(imageUri);
-          setResults({ mode: 'text', items });
-        } else if (settings.mode === 'faces') {
-          const items = await detectFaces(imageUri, imageHeight);
-          setResults({ mode: 'faces', items });
-        } else if (settings.mode === 'smart') {
-          // Run all detectors in parallel
+        let next: DetectionResult | null = null;
+        if (requestedMode === 'objects') {
+          next = { mode: 'objects', items: await detectObjects(imageUri, confidenceThreshold, maxResults) };
+        } else if (requestedMode === 'text') {
+          next = { mode: 'text', items: await recognizeText(imageUri) };
+        } else if (requestedMode === 'faces') {
+          next = { mode: 'faces', items: await detectFaces(imageUri) };
+        } else {
           const [objects, texts, faces] = await Promise.all([
-            detectObjects(imageUri, settings.confidenceThreshold, 3)
+            detectObjects(imageUri, confidenceThreshold, Math.min(3, maxResults))
               .catch((e) => { console.warn('Objects error:', e); return []; }),
             recognizeText(imageUri).catch((e) => { console.warn('Text error:', e); return []; }),
-            detectFaces(imageUri, imageHeight).catch((e) => { console.warn('Faces error:', e); return []; }),
+            detectFaces(imageUri).catch((e) => { console.warn('Faces error:', e); return []; }),
           ]);
-          // In smart mode, limit results to avoid clutter
-          // Prioritize license plates in text results
-          const licensePlates = texts.filter(t => t.isLicensePlate);
-          const otherTexts = texts.filter(t => !t.isLicensePlate).slice(0, 3);
-          const limitedTexts = [...licensePlates, ...otherTexts];
-          const limitedFaces = faces.slice(0, 3);
-          setResults({ mode: 'smart', objects, texts: limitedTexts, faces: limitedFaces });
+          const licensePlates = texts.filter((t) => t.isLicensePlate);
+          const otherTexts = texts.filter((t) => !t.isLicensePlate).slice(0, 3);
+          next = {
+            mode: 'smart',
+            objects,
+            texts: [...licensePlates, ...otherTexts],
+            faces: faces.slice(0, 3),
+          };
+        }
+        if (mountedRef.current && modeRef.current === requestedMode) {
+          setResults(next);
+          setInferenceTime(Date.now() - start);
+          updateFps();
         }
       } catch (err) {
         console.warn('Detection error:', err);
+      } finally {
+        isProcessingRef.current = false;
+        deleteTempPhoto(imageUri);
       }
-
-      // Clean up temp photo to free memory
-      deleteTempPhoto(imageUri);
-
-      setInferenceTime(Math.round(performance.now() - start));
-      updateFps();
-      isProcessingRef.current = false;
     },
-    [settings.mode, settings.confidenceThreshold, settings.maxResults, updateFps],
+    [confidenceThreshold, maxResults, updateFps],
   );
 
-  const setMode = useCallback((mode: DetectionMode) => {
-    setSettings((s) => ({ ...s, mode }));
+  const setMode = useCallback((m: DetectionMode) => {
+    modeRef.current = m;
+    setModeState(m);
     setResults(null);
   }, []);
 
-  const setConfidenceThreshold = useCallback((confidenceThreshold: number) => {
-    setSettings((s) => ({ ...s, confidenceThreshold }));
-  }, []);
-
-  const setMaxResults = useCallback((maxResults: number) => {
-    setSettings((s) => ({ ...s, maxResults }));
-  }, []);
-
   const toggleCamera = useCallback(() => {
-    setSettings((s) => ({ ...s, useBackCamera: !s.useBackCamera }));
+    setUseBackCamera((v) => !v);
+    setResults(null);
   }, []);
+
+  const isBusy = useCallback(() => isProcessingRef.current, []);
 
   return {
     results,
-    settings,
-    isModelLoaded: true,
+    mode,
+    useBackCamera,
     inferenceTime,
     fps,
     setMode,
-    setConfidenceThreshold,
-    setMaxResults,
     toggleCamera,
+    isBusy,
     processImage,
   };
 }

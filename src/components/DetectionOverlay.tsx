@@ -1,5 +1,5 @@
-import React from 'react';
-import { View, Text, StyleSheet, Dimensions } from 'react-native';
+import React, { useState } from 'react';
+import { View, Text, StyleSheet, LayoutChangeEvent } from 'react-native';
 import {
   DetectionResult,
   DETECTION_COLORS,
@@ -7,7 +7,7 @@ import {
   DetectedText,
   DetectedFace,
 } from '../types/detection';
-import { calculateOverlayPosition } from '../utils/boundingBox';
+import { applyTransform, coverTransform } from '../utils/boundingBox';
 
 interface DetectionOverlayProps {
   results: DetectionResult | null;
@@ -15,9 +15,9 @@ interface DetectionOverlayProps {
   frameHeight: number;
   inferenceTime: number;
   fps: number;
+  mirror?: boolean;
+  showStats?: boolean;
 }
-
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
   results,
@@ -25,8 +25,20 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
   frameHeight,
   inferenceTime,
   fps,
+  mirror = false,
+  showStats = true,
 }) => {
-  if (!results) return null;
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const onLayout = (e: LayoutChangeEvent) => {
+    const { width, height } = e.nativeEvent.layout;
+    setSize({ width, height });
+  };
+
+  if (!results) return <View style={styles.overlay} pointerEvents="none" onLayout={onLayout} />;
+
+  const transform = coverTransform(frameWidth, frameHeight, size.width, size.height, mirror);
+  const toView = (box: { x: number; y: number; width: number; height: number }) =>
+    applyTransform(box, transform);
 
   // ── Object labels (no bounding boxes from ML Kit) ──
   const renderObjectLabels = (items: DetectedObject[], color: string) => (
@@ -43,9 +55,7 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
 
   // ── Text box with license plate highlight ──
   const renderTextBox = (item: DetectedText, defaultColor: string) => {
-    const pos = calculateOverlayPosition(
-      item.boundingBox, frameWidth, frameHeight, SCREEN_WIDTH, SCREEN_HEIGHT,
-    );
+    const pos = toView(item.boundingBox);
     const isPlate = item.isLicensePlate;
     const color = isPlate ? DETECTION_COLORS.licensePlate : defaultColor;
 
@@ -67,16 +77,12 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
 
   // ── Face box with gender, age, smile ──
   const renderFaceBox = (item: DetectedFace, color: string) => {
-    const pos = calculateOverlayPosition(
-      item.boundingBox, frameWidth, frameHeight, SCREEN_WIDTH, SCREEN_HEIGHT,
-    );
+    const pos = toView(item.boundingBox);
 
     const parts: string[] = [];
-    if (item.estimatedGender) parts.push(item.estimatedGender);
-    if (item.estimatedAge) parts.push(item.estimatedAge);
     if (item.smilingProbability != null) {
       const pct = Math.round(item.smilingProbability * 100);
-      if (pct > 60) parts.push('Smiling');
+      if (pct > 60) parts.push(`Smile ${pct}%`);
     }
     if (item.leftEyeOpenProbability != null && item.rightEyeOpenProbability != null) {
       const avg = (item.leftEyeOpenProbability + item.rightEyeOpenProbability) / 2;
@@ -141,14 +147,16 @@ const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
       : (results as any).items?.length ?? 0;
 
   return (
-    <View style={styles.overlay} pointerEvents="none">
-      {renderContent()}
+    <View style={styles.overlay} pointerEvents="none" onLayout={onLayout}>
+      {size.width > 0 && renderContent()}
 
-      <View style={styles.statsContainer}>
-        <Text style={styles.statsText}>
-          {fps} FPS | {inferenceTime}ms | {totalCount} found
-        </Text>
-      </View>
+      {showStats && (
+        <View style={styles.statsContainer}>
+          <Text style={styles.statsText}>
+            {fps} FPS | {inferenceTime}ms | {totalCount} found
+          </Text>
+        </View>
+      )}
     </View>
   );
 };

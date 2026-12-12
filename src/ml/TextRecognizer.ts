@@ -19,8 +19,16 @@ const LICENSE_PLATE_PATTERNS = [
   /^\d{1,4}[\s-]?[A-Z]{2,3}[\s-]?\d{1,4}$/i,
 ];
 
+// OCR often returns Latin letters that look identical to Cyrillic plate letters.
+const LATIN_TO_CYRILLIC: Record<string, string> = {
+  A: 'А', B: 'В', E: 'Е', K: 'К', M: 'М', H: 'Н', O: 'О', P: 'Р', C: 'С', T: 'Т', Y: 'У', X: 'Х',
+};
+
 function isLicensePlate(text: string): boolean {
   const cleaned = text.trim().replace(/\s+/g, '');
+  if (cleaned.length < 4 || cleaned.length > 12) return false;
+  const cyr = cleaned.toUpperCase().replace(/[A-Z]/g, (c) => LATIN_TO_CYRILLIC[c] ?? c);
+  if (LICENSE_PLATE_PATTERNS[0].test(cyr)) return true;
   if (cleaned.length < 4 || cleaned.length > 12) return false;
 
   return LICENSE_PLATE_PATTERNS.some(pattern => pattern.test(cleaned));
