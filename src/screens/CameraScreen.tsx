@@ -88,6 +88,7 @@ const CameraScreen: React.FC = () => {
   const screenRatio = Math.max(screenW, screenH) / Math.max(1, Math.min(screenW, screenH));
   const format = useCameraFormat(device, [
     { photoAspectRatio: screenRatio },
+    { videoAspectRatio: screenRatio },
     { photoResolution: { width: 1280, height: 720 } },
   ]);
   const isActive = isFocused && appActive && !frozenUri && !studioMesh;

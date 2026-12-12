@@ -45,6 +45,11 @@ class FaceMesh3DViewManager : SimpleViewManager<FaceMesh3DView>() {
         view.setMirror(mirror)
     }
 
+    @ReactProp(name = "fullHead", defaultBoolean = true)
+    fun setFullHead(view: FaceMesh3DView, fullHead: Boolean) {
+        view.setFullHead(fullHead)
+    }
+
     @ReactProp(name = "frameWidth")
     fun setFrameWidth(view: FaceMesh3DView, width: Float) {
         view.setFrameWidth(width)

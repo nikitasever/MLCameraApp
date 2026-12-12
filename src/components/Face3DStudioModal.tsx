@@ -25,6 +25,7 @@ type InspectorTab = 'muscles' | 'geometry';
 const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, onClose }) => {
   const insets = useSafeAreaInsets();
   const [renderStyle, setRenderStyle] = useState<RenderStyle>('depth');
+  const [fullHead, setFullHead] = useState(true);
   const [autoRotate, setAutoRotate] = useState(true);
   const [tab, setTab] = useState<InspectorTab>('muscles');
   const [onlyActive, setOnlyActive] = useState(false);
@@ -40,7 +41,7 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
     if (!mesh || exporting) return;
     setExporting(true);
     try {
-      const res = await exportFaceObj(mesh);
+      const res = await exportFaceObj(mesh, fullHead);
       setToast(`Saved ${res.fileName} (${res.vertexCount}v / ${res.triangleCount}f)`);
       setTimeout(() => setToast(null), 3500);
     } catch (err) {
@@ -87,6 +88,7 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
             landmarks={mesh.landmarks}
             mode="interactive3d"
             renderStyle={renderStyle}
+            fullHead={fullHead}
             frameWidth={mesh.imageWidth}
             frameHeight={mesh.imageHeight}
             autoRotate={autoRotate}
@@ -96,6 +98,14 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
           </Text>
 
           <View style={styles.styleBar}>
+            <TouchableOpacity
+              style={[styles.styleChip, fullHead && styles.headActive]}
+              onPress={() => setFullHead((v) => !v)}
+            >
+              <Text style={[styles.styleChipText, fullHead && { color: '#000' }]}>
+                {fullHead ? 'Full Head' : 'Face Only'}
+              </Text>
+            </TouchableOpacity>
             {(['depth', 'wireframe', 'points'] as RenderStyle[]).map((s) => (
               <TouchableOpacity
                 key={s}
@@ -103,7 +113,7 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
                 onPress={() => setRenderStyle(s)}
               >
                 <Text style={[styles.styleChipText, renderStyle === s && { color: '#000' }]}>
-                  {s === 'depth' ? '3D Surface' : s === 'wireframe' ? 'Wireframe' : 'Points'}
+                  {s === 'depth' ? '3D' : s === 'wireframe' ? 'Wire' : 'Pts'}
                 </Text>
               </TouchableOpacity>
             ))}
@@ -112,7 +122,7 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
               onPress={() => setAutoRotate((v) => !v)}
             >
               <Text style={[styles.styleChipText, autoRotate && { color: '#000' }]}>
-                {autoRotate ? 'Spin ON' : 'Spin'}
+                {autoRotate ? 'Spin' : 'Static'}
               </Text>
             </TouchableOpacity>
           </View>
@@ -339,6 +349,10 @@ const styles = StyleSheet.create({
   spinActive: {
     backgroundColor: '#00FF88',
     borderColor: '#00FF88',
+  },
+  headActive: {
+    backgroundColor: '#FF6B9D',
+    borderColor: '#FF6B9D',
   },
   styleChipText: {
     color: '#FFF',

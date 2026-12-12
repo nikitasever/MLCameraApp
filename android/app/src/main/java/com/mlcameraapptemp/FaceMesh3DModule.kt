@@ -68,10 +68,10 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun exportObj(landmarks: ReadableArray, aspectRatio: Double, promise: Promise) {
+    fun exportObj(landmarks: ReadableArray, aspectRatio: Double, fullHead: Boolean, promise: Promise) {
         executor.execute {
             try {
-                promise.resolve(runExportObj(landmarks, aspectRatio))
+                promise.resolve(runExportObj(landmarks, aspectRatio, fullHead))
             } catch (e: Throwable) {
                 promise.reject("E_EXPORT_OBJ", e.message, e)
             }
@@ -248,45 +248,39 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
     private fun runExportObj(
         landmarks: ReadableArray,
         aspectRatio: Double,
+        fullHead: Boolean,
     ): com.facebook.react.bridge.WritableMap {
-        val count = landmarks.size() / 3
-        require(count >= 468) { "Need at least 468 3D landmarks to export .OBJ" }
-
-        // Compute face center so the exported 3D model is centered at origin (0, 0, 0)
-        var cx = 0.0
-        var cy = 0.0
-        var cz = 0.0
-        for (i in 0 until count) {
-            cx += landmarks.getDouble(i * 3)
-            cy += landmarks.getDouble(i * 3 + 1)
-            cz += landmarks.getDouble(i * 3 + 2)
+        val raw = FloatArray(landmarks.size())
+        for (i in 0 until landmarks.size()) {
+            raw[i] = landmarks.getDouble(i).toFloat()
         }
-        cx /= count
-        cy /= count
-        cz /= count
+        val mesh = FullHead3DBuilder.buildCenteredMesh(raw, aspectRatio.toFloat(), fullHead)
+        val count = mesh.vx.size
 
-        val sb = StringBuilder(65536)
-        sb.append("# ML Camera 3D Face Mesh (MediaPipe 478 3D Landmarks)\n")
-        sb.append("o FaceMesh3D\n")
+        val sb = StringBuilder(98304)
+        sb.append("# ML Camera 3D ${if (fullHead) "Full Head" else "Face"} Mesh\n")
+        sb.append("o FaceHead3D\n")
 
-        // Y-up, Z-forward normalized coordinates in real proportions
-        val scale = 2.0
+        // Export Y-up, Z-forward right-handed 3D coordinates (Blender-ready)
         for (i in 0 until count) {
-            val x = (landmarks.getDouble(i * 3) - cx) * scale
-            val y = -(landmarks.getDouble(i * 3 + 1) - cy) * aspectRatio * scale
-            val z = -(landmarks.getDouble(i * 3 + 2) - cz) * scale
-            sb.append(String.format(Locale.US, "v %.5f %.5f %.5f\n", x, y, z))
+            sb.append(
+                String.format(
+                    Locale.US,
+                    "v %.5f %.5f %.5f\n",
+                    mesh.vx[i],
+                    -mesh.vy[i],
+                    mesh.vz[i],
+                )
+            )
         }
 
-        // Reconstruct triangles from FACE_LANDMARKS_TESSELATION adjacency graph
-        val triangles = FaceMeshTopology.triangles
-        for (t in triangles) {
+        for (t in mesh.triangles) {
             if (t[0] < count && t[1] < count && t[2] < count) {
                 sb.append("f ").append(t[0] + 1).append(' ').append(t[1] + 1).append(' ').append(t[2] + 1).append('\n')
             }
         }
 
-        val fileName = "MLCamera_Face3D_${System.currentTimeMillis()}.obj"
+        val fileName = "MLCamera_${if (fullHead) "Head3D" else "Face3D"}_${System.currentTimeMillis()}.obj"
         val bytes = sb.toString().toByteArray(Charsets.UTF_8)
         var savedUri = ""
 
@@ -319,7 +313,7 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
         res.putString("fileName", fileName)
         res.putString("uri", savedUri)
         res.putInt("vertexCount", count)
-        res.putInt("triangleCount", triangles.size)
+        res.putInt("triangleCount", mesh.triangles.size)
         return res
     }
 }

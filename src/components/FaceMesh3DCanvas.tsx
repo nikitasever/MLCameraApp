@@ -6,6 +6,7 @@ export interface FaceMesh3DCanvasProps extends ViewProps {
   fitMode?: 'cover' | 'contain';
   renderStyle?: 'depth' | 'wireframe' | 'points';
   mirror?: boolean;
+  fullHead?: boolean;
   frameWidth?: number;
   frameHeight?: number;
   autoRotate?: boolean;
