@@ -33,8 +33,8 @@ import { useHistory } from '../context/HistoryContext';
 import { deleteTempPhoto } from '../utils/CacheManager';
 import { SerialTaskQueue } from '../utils/SerialTaskQueue';
 import { copyToClipboard, detectActionableLink } from '../utils/ImageTools';
-import { lockScanFrame, topActiveBlendshapes } from '../ml/FaceMesh3D';
-import { DetectedObject, DetectedText, FaceMesh3DResult } from '../types/detection';
+import { lockScanFrame, startObject3DScan, topActiveBlendshapes } from '../ml/FaceMesh3D';
+import { Dense3DMMInfo, DetectedObject, DetectedText, FaceMesh3DResult } from '../types/detection';
 
 const SNAPSHOT_INTERVAL_MS = 150;
 
@@ -76,6 +76,8 @@ const CameraScreen: React.FC = () => {
   const [drowsyAlert, setDrowsyAlert] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [studioMesh, setStudioMesh] = useState<FaceMesh3DResult | null>(null);
+  const [object3DInfo, setObject3DInfo] = useState<Dense3DMMInfo | null>(null);
+  const [objectScanOpen, setObjectScanOpen] = useState(false);
   // Guided 5-Step KYC / FaceID Style Oval Progress Scan (Front -> Left -> Right -> Up -> Down -> Done)
   const [scanStage, setScanStage] = useState<GuidedScanStage>('idle');
   const [scanProgress, setScanProgress] = useState(0);
@@ -122,7 +124,8 @@ const CameraScreen: React.FC = () => {
     { videoAspectRatio: screenRatio },
     { photoResolution: { width: 1280, height: 720 } },
   ]);
-  const isActive = isFocused && appActive && !frozenUri && !studioMesh;
+  const isActive =
+    isFocused && appActive && !frozenUri && !studioMesh && !object3DInfo && !objectScanOpen;
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (st) => setAppActive(st === 'active'));
@@ -338,6 +341,29 @@ const CameraScreen: React.FC = () => {
       setStudioMesh(mesh);
     }
   }, []);
+
+  const handleStartObject3DScan = useCallback(async () => {
+    if (objectScanOpen || manualCaptureRef.current) return;
+    if (frozenUri) {
+      resetDetection();
+      releaseImage(frozenUri);
+      setFrozenUri(null);
+    }
+    resetDetection();
+    setObjectScanOpen(true);
+    // Give VisionCamera a brief moment to release Camera2 cleanly before ARCore opens
+    await new Promise<void>((resolve) => setTimeout(() => resolve(), 240));
+    try {
+      const scanned = await startObject3DScan();
+      if (scanned) {
+        setObject3DInfo(scanned);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setObjectScanOpen(false);
+    }
+  }, [objectScanOpen, frozenUri, resetDetection, releaseImage, showToast]);
 
   // Cancel KYC scan if user switches away from 3D Mesh mode
   useEffect(() => {
@@ -675,9 +701,19 @@ const CameraScreen: React.FC = () => {
         onObjectPress={handleObjectPress}
       />
 
-      {/* Top-right quick tools: HUD + 3D Studio + Mesh + Torch + Copy */}
+      {/* Top-right quick tools: 360° Object Scan + HUD + 3D Studio + Mesh + Torch + Copy */}
       {scanStage === 'idle' && (
       <View style={[styles.topRightTools, { top: insets.top + 10 }]}>
+        {(mode === 'objects' || mode === 'smart') && (
+          <TouchableOpacity
+            style={[styles.toolChip, styles.obj3dChip]}
+            onPress={handleStartObject3DScan}
+            disabled={objectScanOpen}
+          >
+            <Text style={[styles.toolChipText, styles.toolChipTextActive]}>360° OBJ</Text>
+          </TouchableOpacity>
+        )}
+
         {(mode === 'faces' || mode === 'mesh3d') && (
           <TouchableOpacity
             style={[styles.toolChip, hudVisible && styles.hudChipActive]}
@@ -948,9 +984,13 @@ const CameraScreen: React.FC = () => {
       </View>
       )}
       <Face3DStudioModal
-        visible={Boolean(studioMesh)}
+        visible={Boolean(studioMesh || object3DInfo)}
         mesh={studioMesh}
-        onClose={() => setStudioMesh(null)}
+        preloadedDense={object3DInfo}
+        onClose={() => {
+          setStudioMesh(null);
+          setObject3DInfo(null);
+        }}
       />
     </View>
   );
@@ -1006,6 +1046,10 @@ const styles = StyleSheet.create({
   scanChipActive: {
     backgroundColor: '#FFD700',
     borderColor: '#FFD700',
+  },
+  obj3dChip: {
+    backgroundColor: '#00FF88',
+    borderColor: '#00FF88',
   },
   hudChipActive: {
     backgroundColor: '#00FF88',

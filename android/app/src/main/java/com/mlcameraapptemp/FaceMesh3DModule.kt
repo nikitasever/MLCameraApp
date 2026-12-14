@@ -1,6 +1,8 @@
 package com.mlcameraapptemp
 
+import android.app.Activity
 import android.content.ContentValues
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -8,6 +10,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -38,6 +41,53 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
 
     private val executor = Executors.newSingleThreadExecutor()
     private val tddfaEngine: Tddfa3DMMEngine by lazy { Tddfa3DMMEngine(reactContext) }
+    private var pendingObjectScanPromise: Promise? = null
+
+    companion object {
+        private const val REQ_OBJECT_SCAN_3D = 49102
+    }
+
+    init {
+        reactContext.addActivityEventListener(object : BaseActivityEventListener() {
+            override fun onActivityResult(
+                activity: Activity,
+                requestCode: Int,
+                resultCode: Int,
+                data: Intent?,
+            ) {
+                if (requestCode != REQ_OBJECT_SCAN_3D) return
+                val p = pendingObjectScanPromise ?: return
+                pendingObjectScanPromise = null
+
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    val meshId = data.getStringExtra(ArObjectScanActivity.EXTRA_MESH_ID)
+                    if (meshId.isNullOrEmpty()) {
+                        p.reject("E_OBJ_SCAN", "3D-модель не была создана")
+                        return
+                    }
+                    val res = Arguments.createMap().apply {
+                        putString("meshId", meshId)
+                        putInt("vertexCount", data.getIntExtra(ArObjectScanActivity.EXTRA_VERTEX_COUNT, 0))
+                        putInt("triangleCount", data.getIntExtra(ArObjectScanActivity.EXTRA_TRIANGLE_COUNT, 0))
+                        putInt("framesFused", data.getIntExtra(ArObjectScanActivity.EXTRA_FRAMES_FUSED, 0))
+                        putInt("coveragePct", data.getIntExtra(ArObjectScanActivity.EXTRA_COVERAGE_PCT, 0))
+                        putBoolean("hasTexture", false)
+                        putBoolean("fullHead", true)
+                        putString("engine", data.getStringExtra(ArObjectScanActivity.EXTRA_ENGINE) ?: "ARCore Depth TSDF")
+                        putInt("inferenceMs", data.getIntExtra(ArObjectScanActivity.EXTRA_INFERENCE_MS, 0))
+                    }
+                    p.resolve(res)
+                } else {
+                    val err = data?.getStringExtra(ArObjectScanActivity.EXTRA_ERROR)
+                    if (!err.isNullOrBlank()) {
+                        p.reject("E_OBJ_SCAN", err)
+                    } else {
+                        p.resolve(null) // user cancelled cleanly
+                    }
+                }
+            }
+        })
+    }
 
     private val landmarker: FaceLandmarker by lazy {
         val baseOptions = BaseOptions.builder()
@@ -56,6 +106,27 @@ class FaceMesh3DModule(private val reactContext: ReactApplicationContext) :
     }
 
     override fun getName() = "MLFaceMesh3D"
+
+    @ReactMethod
+    fun startObject3DScan(promise: Promise) {
+        val activity = reactContext.currentActivity
+        if (activity == null) {
+            promise.reject("E_NO_ACTIVITY", "Активное окно недоступно")
+            return
+        }
+        if (pendingObjectScanPromise != null) {
+            promise.reject("E_BUSY", "3D-сканер уже открыт")
+            return
+        }
+        pendingObjectScanPromise = promise
+        try {
+            val intent = Intent(activity, ArObjectScanActivity::class.java)
+            activity.startActivityForResult(intent, REQ_OBJECT_SCAN_3D)
+        } catch (e: Throwable) {
+            pendingObjectScanPromise = null
+            promise.reject("E_OBJ_SCAN", e.message, e)
+        }
+    }
 
     @ReactMethod
     fun analyzeFace3D(uriString: String, promise: Promise) {

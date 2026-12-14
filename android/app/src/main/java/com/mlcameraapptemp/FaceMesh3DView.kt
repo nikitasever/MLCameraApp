@@ -719,9 +719,11 @@ class FaceMesh3DView(context: Context) : View(context) {
 
         val vColor = IntArray(count)
         val usePhotoTex = renderStyle == "photo" && mesh.texture != null
+        val useVertexColor = renderStyle == "photo" && mesh.texture == null
         val isWire = renderStyle == "wireframe"
         val isFace = mesh.isFaceVertex
         val mvnx = mesh.vnx; val mvny = mesh.vny; val mvnz = mesh.vnz
+        val mvr = mesh.vr; val mvg = mesh.vg; val mvb = mesh.vb
         val cullBack = mesh.fullHead
 
         for (i in 0 until count) {
@@ -731,6 +733,14 @@ class FaceMesh3DView(context: Context) : View(context) {
                 usePhotoTex -> {
                     val shade = (255f * (0.54f + 0.50f * ndotl)).toInt().coerceIn(0, 255)
                     Color.rgb(shade, shade, shade)
+                }
+                useVertexColor -> {
+                    // Full-color 360° volumetric object rendered with smooth Gouraud lighting
+                    val lit = 0.50f + 0.56f * ndotl
+                    val r = (mvr[i] * 255f * lit).toInt().coerceIn(0, 255)
+                    val g = (mvg[i] * 255f * lit).toInt().coerceIn(0, 255)
+                    val b = (mvb[i] * 255f * lit).toInt().coerceIn(0, 255)
+                    Color.rgb(r, g, b)
                 }
                 isWire -> {
                     val v = (14 + 26 * ndotl).toInt().coerceIn(0, 255)

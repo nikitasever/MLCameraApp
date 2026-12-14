@@ -14,6 +14,7 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -269,31 +270,33 @@ object GlbObjExporter {
         val hasTexture = jpegBytes.isNotEmpty()
 
         // Buffer view byte lengths & 4-byte-aligned offsets
+        // Textured models (faces) use View 2 = TEXCOORD_0 (VEC2); volumetric objects use View 2 = COLOR_0 (VEC3 linear RGB)
         val posBytes = vCount * 12
         val normBytes = vCount * 12
-        val uvBytes = vCount * 8
+        val attr2Bytes = if (hasTexture) vCount * 8 else vCount * 12
         val idxBytes = iCount * 4
         val texPad = (4 - (jpegBytes.size % 4)) % 4
         val posOff = 0
         val normOff = posOff + posBytes
-        val uvOff = normOff + normBytes
-        val idxOff = uvOff + uvBytes
+        val attr2Off = normOff + normBytes
+        val idxOff = attr2Off + attr2Bytes
         val texOff = idxOff + idxBytes
         val binLength = texOff + (if (hasTexture) jpegBytes.size + texPad else 0)
 
+        val meshNodeName = if (hasTexture) "Head3DMM" else "Object3DScan"
         val jsonStr = buildString {
-            append("""{"asset":{"version":"2.0","generator":"ML Camera 3DMM (3DDFA-V2)"},""")
+            append("""{"asset":{"version":"2.0","generator":"ML Camera 3D Studio"},""")
             append(""""scene":0,"scenes":[{"nodes":[0]}],""")
-            append(""""nodes":[{"name":"Head3DMM","mesh":0}],""")
+            append(""""nodes":[{"name":"$meshNodeName","mesh":0}],""")
             if (hasTexture) {
                 append(""""materials":[{"name":"PhotoHeadMat","pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicFactor":0.0,"roughnessFactor":0.72},"doubleSided":false}],""")
                 append(""""textures":[{"sampler":0,"source":0}],""")
                 append(""""samplers":[{"magFilter":9729,"minFilter":9987,"wrapS":33071,"wrapT":33071}],""")
                 append(""""images":[{"bufferView":4,"mimeType":"image/jpeg"}],""")
-                append(""""meshes":[{"name":"Head3DMM","primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2},"indices":3,"material":0}]}],""")
+                append(""""meshes":[{"name":"$meshNodeName","primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2},"indices":3,"material":0}]}],""")
             } else {
-                append(""""materials":[{"name":"ClayHeadMat","pbrMetallicRoughness":{"baseColorFactor":[0.82,0.72,0.66,1.0],"metallicFactor":0.0,"roughnessFactor":0.68},"doubleSided":false}],""")
-                append(""""meshes":[{"name":"Head3DMM","primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2},"indices":3,"material":0}]}],""")
+                append(""""materials":[{"name":"VertexColorMat","pbrMetallicRoughness":{"baseColorFactor":[1.0,1.0,1.0,1.0],"metallicFactor":0.0,"roughnessFactor":0.76},"doubleSided":true}],""")
+                append(""""meshes":[{"name":"$meshNodeName","primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"COLOR_0":2},"indices":3,"material":0}]}],""")
             }
             append(""""accessors":[""")
             append(
@@ -304,12 +307,16 @@ object GlbObjExporter {
                 )
             )
             append("""{"bufferView":1,"componentType":5126,"count":$vCount,"type":"VEC3"},""")
-            append("""{"bufferView":2,"componentType":5126,"count":$vCount,"type":"VEC2"},""")
+            if (hasTexture) {
+                append("""{"bufferView":2,"componentType":5126,"count":$vCount,"type":"VEC2"},""")
+            } else {
+                append("""{"bufferView":2,"componentType":5126,"count":$vCount,"type":"VEC3"},""")
+            }
             append("""{"bufferView":3,"componentType":5125,"count":$iCount,"type":"SCALAR"}""")
             append("""],"bufferViews":[""")
             append("""{"buffer":0,"byteOffset":$posOff,"byteLength":$posBytes,"target":34962},""")
             append("""{"buffer":0,"byteOffset":$normOff,"byteLength":$normBytes,"target":34962},""")
-            append("""{"buffer":0,"byteOffset":$uvOff,"byteLength":$uvBytes,"target":34962},""")
+            append("""{"buffer":0,"byteOffset":$attr2Off,"byteLength":$attr2Bytes,"target":34962},""")
             append("""{"buffer":0,"byteOffset":$idxOff,"byteLength":$idxBytes,"target":34963}""")
             if (hasTexture) {
                 append(""",{"buffer":0,"byteOffset":$texOff,"byteLength":${jpegBytes.size}}""")
@@ -322,8 +329,8 @@ object GlbObjExporter {
         val jsonChunkLen = jsonRaw.size + jsonPad
         val totalLen = 12 + 8 + jsonChunkLen + 8 + binLength
 
-        val tag = if (ultraSubdiv) "Ultra165k" else "3DMM"
-        val kind = if (mesh.fullHead) "Head" else "Face"
+        val tag = if (ultraSubdiv) "Ultra" else if (hasTexture) "3DMM" else "360"
+        val kind = if (!hasTexture) "Object3D" else if (mesh.fullHead) "Head" else "Face"
         val fileName = "MLCamera_${kind}_${tag}_${System.currentTimeMillis()}.glb"
 
         val savedUri = writeDownloadFile(context, fileName, "model/gltf-binary") { rawOut ->
@@ -367,10 +374,20 @@ object GlbObjExporter {
             }
             flushScratch()
 
-            // View 2: TEXCOORD_0 (VEC2 float32)
-            for (i in 0 until vCount) {
-                if (scratch.remaining() < 8) flushScratch()
-                scratch.putFloat(g.vu[i]); scratch.putFloat(g.vv[i])
+            // View 2: TEXCOORD_0 (VEC2 float32) for textured faces OR COLOR_0 (VEC3 linear RGB) for 360° objects
+            if (hasTexture) {
+                for (i in 0 until vCount) {
+                    if (scratch.remaining() < 8) flushScratch()
+                    scratch.putFloat(g.vu[i]); scratch.putFloat(g.vv[i])
+                }
+            } else {
+                for (i in 0 until vCount) {
+                    if (scratch.remaining() < 12) flushScratch()
+                    // glTF 2.0 COLOR_0 expects linear RGB (convert sRGB -> linear with gamma 2.2)
+                    scratch.putFloat(g.vr[i].coerceIn(0f, 1f).pow(2.2f))
+                    scratch.putFloat(g.vg[i].coerceIn(0f, 1f).pow(2.2f))
+                    scratch.putFloat(g.vb[i].coerceIn(0f, 1f).pow(2.2f))
+                }
             }
             flushScratch()
 
@@ -411,8 +428,8 @@ object GlbObjExporter {
         val vCount = g.vx.size
         val nTris = g.tris.size / 3
         val ts = System.currentTimeMillis()
-        val tag = if (ultraSubdiv) "Ultra165k" else "3DMM"
-        val kind = if (mesh.fullHead) "Head" else "Face"
+        val tag = if (ultraSubdiv) "Ultra" else if (mesh.texture != null) "3DMM" else "360"
+        val kind = if (mesh.texture == null) "Object3D" else if (mesh.fullHead) "Head" else "Face"
         val baseName = "MLCamera_${kind}_${tag}_$ts"
         val objName = "$baseName.obj"
         val mtlName = "$baseName.mtl"

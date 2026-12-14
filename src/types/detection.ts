@@ -68,6 +68,8 @@ export interface Dense3DMMInfo {
   fullHead: boolean;
   engine: string;
   inferenceMs: number;
+  framesFused?: number;
+  coveragePct?: number;
 }
 
 export interface DetectedObject {

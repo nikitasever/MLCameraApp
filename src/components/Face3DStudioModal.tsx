@@ -22,17 +22,24 @@ import {
 interface Face3DStudioModalProps {
   visible: boolean;
   mesh: FaceMesh3DResult | null;
+  preloadedDense?: Dense3DMMInfo | null;
   onClose: () => void;
 }
 
 type RenderStyle = 'photo' | 'depth' | 'wireframe' | 'points';
 type InspectorTab = 'muscles' | 'geometry';
 
-const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, onClose }) => {
+const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({
+  visible,
+  mesh,
+  preloadedDense = null,
+  onClose,
+}) => {
   const insets = useSafeAreaInsets();
+  const isObjectMode = !mesh && Boolean(preloadedDense);
   const [renderStyle, setRenderStyle] = useState<RenderStyle>('photo');
   const [fullHead, setFullHead] = useState(true);
-  const [ultraSubdiv, setUltraSubdiv] = useState(false); // false = 41k/82k 3DMM, true = 164k/328k Ultra
+  const [ultraSubdiv, setUltraSubdiv] = useState(false); // false = base 3DMM/TSDF, true = 1x Loop Subdiv
   const [autoRotate, setAutoRotate] = useState(true);
   const [panelVisible, setPanelVisible] = useState(true);
   const [tab, setTab] = useState<InspectorTab>('muscles');
@@ -49,12 +56,25 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
     [mesh],
   );
 
-  // Automatically reconstruct the 41k-vertex 3DDFA-V2 3DMM head + 1024x1024 HD UV texture when Studio opens
+  // Load preloaded 360° object mesh OR reconstruct 41k-vertex 3DDFA-V2 3DMM head when Studio opens
   useEffect(() => {
-    if (!visible || !mesh) {
+    if (!visible) {
       setDenseInfo(null);
       setDenseError(null);
       setBuildingDense(false);
+      return;
+    }
+
+    if (preloadedDense && !mesh) {
+      setDenseInfo(preloadedDense);
+      setDenseError(null);
+      setBuildingDense(false);
+      setTab('geometry');
+      return;
+    }
+
+    if (!mesh) {
+      setDenseInfo(null);
       return;
     }
 
@@ -83,7 +103,7 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
     return () => {
       cancelled = true;
     };
-  }, [visible, mesh, fullHead]);
+  }, [visible, mesh, preloadedDense, fullHead]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -91,7 +111,7 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
   };
 
   const handleExport = async (format: 'glb' | 'obj') => {
-    if (!mesh || exportingFmt) return;
+    if ((!mesh && !denseInfo) || exportingFmt) return;
     setExportingFmt(format);
     try {
       if (denseInfo) {
@@ -102,14 +122,16 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
           format === 'obj' && res.companionCount
             ? ` + .mtl & HD .jpg`
             : format === 'glb'
-              ? ' (UV Photo embedded)'
+              ? denseInfo.hasTexture
+                ? ' (UV Photo embedded)'
+                : ' (360° RGB vertex colors)'
               : '';
         showToast(`Saved ${res.fileName} (${vK}k v / ${fK}k f)${extra}`);
-      } else if (format === 'obj') {
+      } else if (mesh && format === 'obj') {
         const res = await exportFaceObj(mesh, fullHead, 2);
         showToast(`Saved ${res.fileName} (${res.vertexCount}v / ${res.triangleCount}f)`);
       } else {
-        Alert.alert('3DMM loading', 'Wait a moment for 3DDFA-V2 3DMM reconstruction to finish.');
+        Alert.alert('3D loading', 'Wait a moment for 3D reconstruction to finish.');
       }
     } catch (err) {
       Alert.alert('Export failed', `${err}`);
@@ -118,20 +140,20 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
     }
   };
 
-  if (!mesh) return null;
+  if (!mesh && !preloadedDense) return null;
 
-  const g = mesh.geometry;
-  const pose = mesh.pose;
+  const g = mesh?.geometry;
+  const pose = mesh?.pose;
   const displayVerts = denseInfo
     ? ultraSubdiv
-      ? Math.round((denseInfo.vertexCount * 4) / 1000)
-      : Math.round(denseInfo.vertexCount / 1000)
-    : 14;
+      ? ((denseInfo.vertexCount * 4) / 1000).toFixed(1)
+      : (denseInfo.vertexCount / 1000).toFixed(1)
+    : '14';
   const displayTris = denseInfo
     ? ultraSubdiv
-      ? Math.round((denseInfo.triangleCount * 4) / 1000)
-      : Math.round(denseInfo.triangleCount / 1000)
-    : 28;
+      ? ((denseInfo.triangleCount * 4) / 1000).toFixed(1)
+      : (denseInfo.triangleCount / 1000).toFixed(1)
+    : '28';
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
@@ -140,16 +162,16 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
         <View style={styles.header}>
           <View style={{ flex: 1 }}>
             <Text style={styles.title} numberOfLines={1}>
-              3DMM Studio
+              {isObjectMode ? '360° Object 3D' : '3DMM Studio'}
             </Text>
             <Text style={styles.sub} numberOfLines={1}>
               {buildingDense
                 ? 'Running 3DDFA-V2...'
                 : denseInfo
-                  ? `3DDFA-V2 · ${displayVerts}k v / ${displayTris}k f${denseInfo.hasTexture ? ' · UV' : ''}`
+                  ? `${isObjectMode ? 'ARCore TSDF' : '3DDFA-V2'} · ${displayVerts}k v / ${displayTris}k f${denseInfo.hasTexture ? ' · UV' : ' · RGB'}`
                   : denseError
                     ? 'Fallback 478pt mesh'
-                    : `${mesh.landmarkCount} base pts`}
+                    : `${mesh?.landmarkCount ?? 0} base pts`}
             </Text>
           </View>
           <View style={styles.headerActions}>
@@ -158,7 +180,7 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
               onPress={() => setUltraSubdiv((v) => !v)}
             >
               <Text style={[styles.qualText, ultraSubdiv && { color: '#000' }]}>
-                {ultraSubdiv ? '164k' : '41k'}
+                {ultraSubdiv ? '4x' : '1x'}
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
@@ -182,20 +204,20 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
         </View>
 
         {/* Interactive 360-degree 3D viewport */}
-        <View style={[styles.viewport, !panelVisible && styles.viewportFull]}>
+        <View style={[styles.viewport, (!panelVisible || isObjectMode) && styles.viewportFull]}>
           <FaceMesh3DCanvas
             style={StyleSheet.absoluteFill}
-            landmarks={mesh.landmarks}
-            vertexColors={mesh.vertexColors}
-            hairColor={mesh.hairColor}
+            landmarks={mesh?.landmarks ?? []}
+            vertexColors={mesh?.vertexColors}
+            hairColor={mesh?.hairColor}
             denseMeshId={denseInfo?.meshId ?? null}
             mode="interactive3d"
             renderStyle={renderStyle}
             fullHead={fullHead}
-            depthScale={mesh.depthScale ?? 1.0}
+            depthScale={mesh?.depthScale ?? 1.0}
             subdivLevels={1}
-            frameWidth={mesh.imageWidth}
-            frameHeight={mesh.imageHeight}
+            frameWidth={mesh?.imageWidth ?? 720}
+            frameHeight={mesh?.imageHeight ?? 1280}
             autoRotate={autoRotate}
           />
           <Text style={styles.gestureHint} pointerEvents="none">
@@ -210,14 +232,16 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
           )}
 
           <View style={styles.styleBar}>
-            <TouchableOpacity
-              style={[styles.styleChip, fullHead && styles.headActive]}
-              onPress={() => setFullHead((v) => !v)}
-            >
-              <Text style={[styles.styleChipText, fullHead && { color: '#000' }]}>
-                {fullHead ? 'Head' : 'Face'}
-              </Text>
-            </TouchableOpacity>
+            {!isObjectMode && (
+              <TouchableOpacity
+                style={[styles.styleChip, fullHead && styles.headActive]}
+                onPress={() => setFullHead((v) => !v)}
+              >
+                <Text style={[styles.styleChipText, fullHead && { color: '#000' }]}>
+                  {fullHead ? 'Head' : 'Face'}
+                </Text>
+              </TouchableOpacity>
+            )}
             {(['photo', 'depth', 'wireframe', 'points'] as RenderStyle[]).map((s) => (
               <TouchableOpacity
                 key={s}
@@ -225,7 +249,15 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
                 onPress={() => setRenderStyle(s)}
               >
                 <Text style={[styles.styleChipText, renderStyle === s && { color: '#000' }]}>
-                  {s === 'photo' ? 'UV Photo' : s === 'depth' ? 'Sculpt' : s === 'wireframe' ? 'Wire' : 'Pts'}
+                  {s === 'photo'
+                    ? isObjectMode
+                      ? 'Color'
+                      : 'UV Photo'
+                    : s === 'depth'
+                      ? 'Sculpt'
+                      : s === 'wireframe'
+                        ? 'Wire'
+                        : 'Pts'}
                 </Text>
               </TouchableOpacity>
             ))}
@@ -251,37 +283,42 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
         {/* Inspector tabs & scrollable data (collapsible) */}
         {panelVisible && (
           <>
-            <View style={styles.tabRow}>
-              <TouchableOpacity
-                style={[styles.tabBtn, tab === 'muscles' && styles.tabBtnActive]}
-                onPress={() => setTab('muscles')}
-              >
-                <Text style={[styles.tabText, tab === 'muscles' && styles.tabTextActive]}>
-                  52 Facial Muscles
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.tabBtn, tab === 'geometry' && styles.tabBtnActive]}
-                onPress={() => setTab('geometry')}
-              >
-                <Text style={[styles.tabText, tab === 'geometry' && styles.tabTextActive]}>
-                  3DMM Specs
-                </Text>
-              </TouchableOpacity>
-              {tab === 'muscles' && (
+            {!isObjectMode && (
+              <View style={styles.tabRow}>
                 <TouchableOpacity
-                  style={[styles.filterChip, onlyActive && styles.filterChipActive]}
-                  onPress={() => setOnlyActive((v) => !v)}
+                  style={[styles.tabBtn, tab === 'muscles' && styles.tabBtnActive]}
+                  onPress={() => setTab('muscles')}
                 >
-                  <Text style={[styles.filterText, onlyActive && { color: '#000' }]}>
-                    {onlyActive ? 'Active' : 'All'}
+                  <Text style={[styles.tabText, tab === 'muscles' && styles.tabTextActive]}>
+                    52 Facial Muscles
                   </Text>
                 </TouchableOpacity>
-              )}
-            </View>
+                <TouchableOpacity
+                  style={[styles.tabBtn, tab === 'geometry' && styles.tabBtnActive]}
+                  onPress={() => setTab('geometry')}
+                >
+                  <Text style={[styles.tabText, tab === 'geometry' && styles.tabTextActive]}>
+                    3DMM Specs
+                  </Text>
+                </TouchableOpacity>
+                {tab === 'muscles' && (
+                  <TouchableOpacity
+                    style={[styles.filterChip, onlyActive && styles.filterChipActive]}
+                    onPress={() => setOnlyActive((v) => !v)}
+                  >
+                    <Text style={[styles.filterText, onlyActive && { color: '#000' }]}>
+                      {onlyActive ? 'Active' : 'All'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
 
-            <ScrollView style={styles.inspector} contentContainerStyle={{ paddingBottom: 24 }}>
-              {tab === 'muscles' ? (
+            <ScrollView
+              style={isObjectMode ? styles.objectInspector : styles.inspector}
+              contentContainerStyle={{ paddingBottom: 20 }}
+            >
+              {!isObjectMode && tab === 'muscles' ? (
                 groups.map((grp) => {
                   const items = onlyActive ? grp.items.filter((i) => i.score >= 0.08) : grp.items;
                   if (items.length === 0) return null;
@@ -322,6 +359,12 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
                           : 'MediaPipe 478pt'
                     }
                   />
+                  {denseInfo?.coveragePct != null && (
+                    <GeomRow
+                      label="360° Scan Coverage"
+                      value={`${denseInfo.coveragePct}% (${denseInfo.framesFused ?? 0} depth keyframes)`}
+                    />
+                  )}
                   {denseInfo && (
                     <GeomRow
                       label="Export Density (.GLB / .OBJ)"
@@ -333,10 +376,14 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
                     />
                   )}
                   <GeomRow
-                    label="UV Photo Texture Atlas"
-                    value={denseInfo?.hasTexture ? '1024×1024 HD JPEG (embedded in .GLB)' : 'Per-vertex RGB'}
+                    label="Color & Texture Format"
+                    value={
+                      denseInfo?.hasTexture
+                        ? '1024×1024 HD JPEG (embedded in .GLB)'
+                        : '360° Fused RGB Vertex Colors (COLOR_0 in .GLB)'
+                    }
                   />
-                  {mesh.depthScale != null && (
+                  {mesh?.depthScale != null && (
                     <GeomRow
                       label="3D Depth Calibration"
                       value={`${mesh.depthScale.toFixed(2)}x${mesh.profileCalibrated ? ' (3-angle scan)' : ''}`}
@@ -380,9 +427,9 @@ const Face3DStudioModal: React.FC<Face3DStudioModalProps> = ({ visible, mesh, on
                         value={`${Math.round(g.jawWidth * 100)}% of cheeks`}
                       />
                     </>
-                  ) : (
+                  ) : !isObjectMode ? (
                     <Text style={styles.noGeom}>Geometry metrics unavailable for this frame.</Text>
-                  )}
+                  ) : null}
                 </View>
               )}
             </ScrollView>
@@ -610,6 +657,9 @@ const styles = StyleSheet.create({
   },
   inspector: {
     flex: 1,
+  },
+  objectInspector: {
+    maxHeight: 205,
   },
   groupBlock: {
     marginBottom: 14,
